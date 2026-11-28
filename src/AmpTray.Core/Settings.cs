@@ -13,6 +13,8 @@ public sealed class Settings
     public bool ClickThrough { get; set; }
     public double Opacity { get; set; } = 1.0;      // 0.05 .. 1.0
     public bool OpaqueOnHover { get; set; } = true; // fade back to 100 % while the mouse is over the widget
+    public bool PixelShift { get; set; } = true;    // walk the widget around a few pixels so OLED panels wear evenly
+    public bool DimWhenIdle { get; set; }           // dim the content after a few quiet minutes (dark themes)
     public int PollMs { get; set; } = 1000;
     public bool Visible { get; set; } = true;
     public bool Expanded { get; set; }

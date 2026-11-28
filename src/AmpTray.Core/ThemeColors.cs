@@ -41,6 +41,9 @@ public static class ThemePresets
         ["Forest"] = new() { Background = "#101813", Text = "#E8F0EA", Accent = "#7BD88F", Warning = "#E6C35C", Critical = "#EF6461", Graph = "#7BD88F" },
         ["Light"] = new() { Background = "#F7F8FA", Text = "#1B1F24", Accent = "#12A378", Warning = "#C98204", Critical = "#D93A36", Graph = "#2563EB" },
         ["High Contrast"] = new() { Background = "#000000", Text = "#FFFFFF", Accent = "#00FF66", Warning = "#FFD400", Critical = "#FF2020", Graph = "#00E5FF" },
+        // For OLED panels: a true black background (those pixels are off) and a foreground at about half
+        // the light of Graphite's, since what burns in is what stays lit. Critical keeps its strength.
+        ["OLED"] = new() { Background = "#000000", Text = "#B4B8BF", Accent = "#2E9E78", Warning = "#C8962F", Critical = "#E04A47", Graph = "#3A93C2" },
     };
 
     public static ThemeColors Resolve(Settings s)

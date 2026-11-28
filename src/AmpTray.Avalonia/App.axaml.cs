@@ -171,6 +171,7 @@ public partial class App : Application
         Loc.Apply(s.Language);
         _window.SetTopmost(s.Topmost);
         _window.SetOpacity(Math.Clamp(s.Opacity, Settings.MinOpacity, 1.0), s.OpaqueOnHover);
+        _window.SetScreenCare(s.PixelShift, s.DimWhenIdle);
         // Panel choices apply to the compact view; expanded always shows everything.
         if (s.Expanded) _window.SetPanels(true, true, true, true, true);
         else _window.SetPanels(s.ShowWires, s.ShowTemps, s.ShowGraph, s.ShowFaults, s.ShowGpu);
