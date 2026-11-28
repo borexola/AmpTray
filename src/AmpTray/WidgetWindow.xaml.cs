@@ -50,6 +50,12 @@ public partial class WidgetWindow : Window
 
     private UpdateInfo? _update;
 
+    // Screen care (OLED): the widget walks around its own position and dims when nothing needs the eye.
+    private readonly System.Windows.Threading.DispatcherTimer _care = new() { Interval = TimeSpan.FromSeconds(5) };
+    private readonly Ui.IdleDimmer _dimmer = new();
+    private bool _pixelShift, _dimWhenIdle, _dimmed, _hover;
+    private double _shiftX, _shiftY; // where the pixel shift has put the window, relative to its own position (DIPs)
+
     public WidgetWindow()
     {
         InitializeComponent();
@@ -76,16 +82,22 @@ public partial class WidgetWindow : Window
         // Hover buttons take no header space while hidden, so badges like ARMED aren't clipped.
         MouseEnter += (_, _) =>
         {
+            _hover = true;
             HeaderButtons.Visibility = Visibility.Visible;
             HeaderButtons.Opacity = 1;
             if (_opaqueOnHover) ApplyAlpha(1);
+            UpdateDim();
         };
         MouseLeave += (_, _) =>
         {
+            _hover = false;
             HeaderButtons.Visibility = Visibility.Collapsed;
             HeaderButtons.Opacity = 0;
             ApplyAlpha(_baseOpacity);
+            UpdateDim();
         };
+        _care.Tick += (_, _) => { StepShift(); UpdateDim(); };
+        _care.Start();
 
         ExpandButton.Click += (_, _) => ExpandToggleRequested?.Invoke();
         SettingsButton.Click += (_, _) => SettingsRequested?.Invoke();
@@ -231,6 +243,56 @@ public partial class WidgetWindow : Window
         var fill = new SolidColorBrush(color);
         fill.Freeze();
         foreach (var r in _halo) r.Fill = fill;
+    }
+
+    // ===== Screen care (OLED) =====
+    /// <summary>The widget's own position, without the pixel shift; this is what gets saved.</summary>
+    public double AnchorLeft => Left - _shiftX;
+    public double AnchorTop => Top - _shiftY;
+
+    /// <summary>Pixel shift walks the widget around its position; dim-when-idle fades the content after a few quiet minutes.</summary>
+    public void SetScreenCare(bool pixelShift, bool dimWhenIdle)
+    {
+        _pixelShift = pixelShift;
+        _dimWhenIdle = dimWhenIdle;
+        _dimmer.Reset(); // a settings change shows at full brightness first
+        StepShift();
+        UpdateDim();
+    }
+
+    /// <summary>Moves on to the clock's current step. Not under the pointer: the widget must not slip away from a click or a drag.</summary>
+    private void StepShift()
+    {
+        if (!IsVisible || _hover || double.IsNaN(Left) || double.IsNaN(Top)) return;
+        double x = 0, y = 0;
+        if (_pixelShift)
+        {
+            var (dx, dy) = Ui.PixelOrbit.OffsetAt(Ui.PixelOrbit.StepAt(DateTime.UtcNow));
+            // One step is one device pixel, or more on a scaled screen where every stroke is that much wider.
+            var dpi = VisualTreeHelper.GetDpi(this);
+            x = dx * Math.Max(1, Math.Round(dpi.DpiScaleX)) / dpi.DpiScaleX;
+            y = dy * Math.Max(1, Math.Round(dpi.DpiScaleY)) / dpi.DpiScaleY;
+        }
+        if (x == _shiftX && y == _shiftY) return;
+        double left = AnchorLeft + x, top = AnchorTop + y;
+        _shiftX = x;
+        _shiftY = y;
+        Left = left;
+        Top = top;
+    }
+
+    /// <summary>
+    /// Dims the content (not the panel) once nothing has needed the eye for a while. Fading content into
+    /// the panel behind it only lowers the light on a dark theme, so a light theme is left alone.
+    /// </summary>
+    private void UpdateDim()
+    {
+        bool busy = _hover || AlertBanner.Visibility == Visibility.Visible || ShutdownBanner.Visibility == Visibility.Visible
+            || (_last != null && OverallLevel(_last) != "OkBrush");
+        bool dim = _dimmer.Update(Environment.TickCount64, _dimWhenIdle && Theme.IsDarkApplied(), busy);
+        if (dim == _dimmed) return;
+        _dimmed = dim;
+        Body.Opacity = dim ? Ui.IdleDimmer.DimOpacity : 1;
     }
 
     /// <summary>Raises the widget above other windows once, without pinning it there.</summary>
@@ -401,12 +463,14 @@ public partial class WidgetWindow : Window
         if (next == null)
         {
             ShutdownBanner.Visibility = Visibility.Collapsed;
+            UpdateDim();
             return;
         }
         var r = next.Remaining;
         string when = r <= TimeSpan.Zero ? Loc.T("now") : Loc.F("in {0}", $"{(int)r.TotalMinutes}:{r.Seconds:00}");
         ShutdownText.Text = Loc.F("PC shuts down {0}: {1}", when, next.Condition) + (more > 0 ? " " + Loc.F("(+{0} more)", more) : "");
         ShutdownBanner.Visibility = Visibility.Visible;
+        UpdateDim();
     }
 
     // ===== Updates =====
@@ -428,6 +492,7 @@ public partial class WidgetWindow : Window
     {
         AlertText.Text = "⚠  " + message;
         AlertBanner.Visibility = Visibility.Visible;
+        UpdateDim();
         if (flash)
         {
             Panel.SetResourceReference(Border.BorderBrushProperty, "CritBrush");
@@ -446,11 +511,13 @@ public partial class WidgetWindow : Window
         Panel.SetResourceReference(Border.BorderBrushProperty, "PanelBorderBrush");
         FlashLayer.BeginAnimation(OpacityProperty, null);
         FlashLayer.Opacity = 0;
+        UpdateDim();
     }
 
     // ===== Data =====
     public void ShowDisconnected(string? reason)
     {
+        if (_last != null) _dimmer.Reset(); // the device just went away: show that at full brightness
         _last = null;
         Ref(StatusDot, Shape.FillProperty, "IdleBrush");
         StatusText.Text = reason ?? Loc.T("Searching for device…");
@@ -484,10 +551,12 @@ public partial class WidgetWindow : Window
             state.Text = "n/a";
         }
         UpdateGpuPowerPath();
+        UpdateDim();
     }
 
     public void ShowSample(SensorSnapshot s, string port, SessionStats stats)
     {
+        if (_last == null) _dimmer.Reset(); // the device just came back
         _last = s;
         _stats = stats;
         _port = port;
@@ -506,6 +575,7 @@ public partial class WidgetWindow : Window
         UpdateGraph(s, stats);
         UpdateFaults(s, stats);
         UpdateGpuPowerPath();
+        UpdateDim();
     }
 
     private void UpdateWires(SensorSnapshot s, SessionStats stats)

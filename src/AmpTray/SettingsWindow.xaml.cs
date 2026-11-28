@@ -327,6 +327,10 @@ public partial class SettingsWindow : Window
         OpacityRow();
         Toggle(Loc.T("Opaque on hover"), Loc.T("Fade back to full opacity while the mouse is over the widget"),
             () => _s.OpaqueOnHover, v => _s.OpaqueOnHover = v);
+        Toggle(Loc.T("Pixel shift"), Loc.T("Moves the widget by one pixel a minute, within a few pixels, so static text wears an OLED screen evenly"),
+            () => _s.PixelShift, v => _s.PixelShift = v);
+        Toggle(Loc.T("Dim when idle"), Loc.F("After {0} minutes with everything OK and the mouse elsewhere, the widget dims to spare OLED screens. Hovering or any warning brings it back. Works with dark themes.", Ui.IdleDimmer.Delay.TotalMinutes.ToString("0")),
+            () => _s.DimWhenIdle, v => _s.DimWhenIdle = v);
         Segmented(Loc.T("Refresh rate"), new[] { (Loc.F("{0} s", 0.5.ToString(CultureInfo.CurrentCulture)), 500), (Loc.F("{0} s", 1), 1000), (Loc.F("{0} s", 2), 2000) },
             () => _s.PollMs, v => _s.PollMs = v);
 

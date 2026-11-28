@@ -453,6 +453,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         _window.SetTopmost(s.Topmost);
         _window.SetClickThrough(s.ClickThrough);
         _window.SetOpacity(Math.Clamp(s.Opacity, Settings.MinOpacity, 1.0), s.OpaqueOnHover);
+        _window.SetScreenCare(s.PixelShift, s.DimWhenIdle);
         // Panel choices apply to the compact view; expanded always shows everything.
         if (s.Expanded) _window.SetPanels(true, true, true, true, true);
         else _window.SetPanels(s.ShowWires, s.ShowTemps, s.ShowGraph, s.ShowFaults, s.ShowGpu);
@@ -943,8 +944,9 @@ public partial class App : System.Windows.Application, ISettingsHost
     private void SavePosition()
     {
         if (_window == null) return;
-        _settings.Left = _window.Left;
-        _settings.Top = _window.Top;
+        // Without the pixel shift, which must not creep into the saved position.
+        _settings.Left = _window.AnchorLeft;
+        _settings.Top = _window.AnchorTop;
         _settings.Save();
     }
 

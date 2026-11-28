@@ -15,7 +15,7 @@ An unofficial desktop widget and tray icon for the Thermal Grizzly WireView Pro 
 - A live power graph with the cable reading and the driver's GPU board power on one chart
 - Board power split between the 12V-2x6 cable and the PCIe slot, and session peaks and energy
 
-Also: CSV logging, a full-screen alarm on faults, auto-shutdown on your own thresholds, six themes, English, French, Danish and Polish, and an update banner when a new release is out.
+Also: CSV logging, a full-screen alarm on faults, auto-shutdown on your own thresholds, seven themes, English, French, Danish and Polish, and an update banner when a new release is out.
 
 ## The device is never written to
 
@@ -35,9 +35,10 @@ All are self-contained (no .NET install needed); the Windows builds need Windows
 
 - Drag to move. Double-click to switch between compact and expanded; the widget always starts compact. Compact shows only the panels you pick in Settings, expanded shows everything. Hover for the expand and settings buttons.
 - Opacity goes down to 5 %. Only the panel background fades: text, bars and gauges stay solid and get an outline once the background is thin, so the readings stay legible over anything behind the widget. By default the widget turns solid while the mouse is over it.
+- For OLED screens, where anything that stays lit in one place burns in: the widget moves by one pixel a minute around its position, within 8 × 8 pixels, so static text and bars wear the panel evenly (Pixel shift, on by default; the saved position is not affected). The OLED theme has a true black background and a foreground at about half the light of the default one. Dim when idle (off by default, dark themes) fades the readings after 3 minutes with everything OK and the mouse elsewhere; hovering, a warning, a fault or a pending shutdown brings them straight back.
 - The GPU temperature and the FPS counter in the top bar can each be turned off (Settings → Panels → Top bar). With several monitors you can pick which screen's game the FPS counter follows; by default it follows the app in the foreground.
 - Right-click the widget or tray icon for the menu. Left-click the tray icon to show or hide the widget.
-- Settings pages: Panels, Theme, Alerts, Logging, Auto shutdown, Window (always on top, click-through, opacity, refresh rate, start with Windows, language, update check) and About (version you are running, manual update check, links).
+- Settings pages: Panels, Theme, Alerts, Logging, Auto shutdown, Window (always on top, click-through, opacity, pixel shift, dim when idle, refresh rate, start with Windows, language, update check) and About (version you are running, manual update check, links).
 - Switches: `/settings`, `/settings:Theme`, `/test-alert` (on Linux `--settings`, `--settings:Theme`, `--test-alert`).
 
 ## Starting with Windows and running before sign-in
