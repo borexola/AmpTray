@@ -19,7 +19,7 @@
          Plain (non-layered) window whose frame is extended over the whole client area, so DWM composites
          WPF's own per-pixel alpha: the panel background fades with the opacity setting while text, bars
          and banners stay solid. No layered rendering, which keeps CPU and GPU use near zero between updates. -->
-    <Grid>
+    <Grid x:Name="Root">
         <Border x:Name="Panel"
                 Width="292"
                 CornerRadius="12"
@@ -28,7 +28,10 @@
                 BorderThickness="1">
 
             <Grid>
-                <StackPanel x:Name="Body" Margin="14,12,14,12">
+                <!-- A stack in the floating widget; columns scaled to the window in window and full-screen mode.
+                     Its children are the panels that move as one: the top block, then one per section. -->
+                <local:FlowPanel x:Name="Body" Margin="14,12,14,12" SeparatorBrush="{DynamicResource DividerBrush}">
+                    <StackPanel x:Name="TopSection">
                     <!-- GPU temperatures (NVIDIA); shown whenever an NVIDIA GPU is present -->
                     <Grid x:Name="GpuStrip" Visibility="Collapsed" Margin="0,0,0,10">
                         <Grid.ColumnDefinitions>
@@ -87,6 +90,10 @@
                         <StackPanel x:Name="HeaderButtons" Grid.Column="1" Orientation="Horizontal" Opacity="0" Visibility="Collapsed"
                                     VerticalAlignment="Top" Margin="0,0,6,0">
                             <Button x:Name="ExpandButton" Style="{StaticResource IconButton}" Content="&#xE740;" />
+                            <Button x:Name="FullScreenButton" Style="{StaticResource IconButton}">
+                                <Path x:Name="FullScreenIcon" Width="11" Height="11" Stretch="Uniform"
+                                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            </Button>
                             <Button x:Name="SettingsButton" Style="{StaticResource IconButton}" Content="&#xE713;" />
                         </StackPanel>
 
@@ -146,6 +153,7 @@
                                     FontSize="9" Foreground="#0B1620" Margin="2,0,0,0" />
                         </Grid>
                     </Border>
+                    </StackPanel>
 
                     <!-- Wires -->
                     <StackPanel x:Name="WiresSection">
@@ -186,21 +194,27 @@
                                    Foreground="{DynamicResource TextMuted}" />
                     </StackPanel>
 
-                    <!-- Power graph -->
-                    <StackPanel x:Name="GraphSection">
+                    <!-- Power graph: the graph takes whatever height the section is given beyond its minimum -->
+                    <Grid x:Name="GraphSection">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
                         <Border Style="{StaticResource Divider}" />
-                        <Grid>
+                        <Grid Grid.Row="1">
                             <TextBlock x:Name="PowerLabel" Style="{StaticResource SectionLabel}" />
                             <TextBlock x:Name="GraphStatsText" HorizontalAlignment="Right" Style="{StaticResource SectionLabel}"
                                        Foreground="{DynamicResource TextMuted}" FontWeight="Normal" />
                         </Grid>
-                        <local:PowerGraph x:Name="Graph" Height="64" />
-                        <Grid x:Name="SessionRow" Visibility="Collapsed" Margin="0,8,0,0">
+                        <local:PowerGraph x:Name="Graph" Grid.Row="2" MinHeight="64" />
+                        <Grid x:Name="SessionRow" Grid.Row="3" Visibility="Collapsed" Margin="0,8,0,0">
                             <TextBlock x:Name="SessionText" FontSize="11" Foreground="{DynamicResource TextSecondary}"
                                        VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,0" />
                             <Button x:Name="ResetStatsButton" Style="{StaticResource PillButton}" HorizontalAlignment="Right" />
                         </Grid>
-                    </StackPanel>
+                    </Grid>
 
                     <!-- Faults -->
                     <StackPanel x:Name="FaultsSection">
@@ -215,7 +229,7 @@
                         <Grid x:Name="FaultTable" Visibility="Collapsed" />
                         <StackPanel x:Name="FaultEvents" Visibility="Collapsed" Margin="0,8,0,0" />
                     </StackPanel>
-                </StackPanel>
+                </local:FlowPanel>
 
                 <!-- Red pulse layer for fault alerts -->
                 <Border x:Name="FlashLayer" CornerRadius="12" Background="{DynamicResource CritBrush}"

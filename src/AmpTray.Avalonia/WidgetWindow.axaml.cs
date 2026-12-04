@@ -86,6 +86,7 @@ public partial class WidgetWindow : Window
         {
             // Our own moves (placement, pixel shift) and the window manager's answer to them are not the user's.
             if (Environment.TickCount64 < _ownMoveUntil) return;
+            if (InWindow || !IsVisible) return; // the widget is put away: nothing here is its position
             _anchor = e.Point - _shift;
             _placed = true;
             _moveSettle.Stop();
@@ -97,20 +98,8 @@ public partial class WidgetWindow : Window
         PointerPressed += OnPointerPressed;
         PointerReleased += OnPointerReleased;
         // Hover buttons take no header space while hidden, so badges like ARMED aren't clipped.
-        PointerEntered += (_, _) =>
-        {
-            _hover = true;
-            HeaderButtons.IsVisible = true;
-            if (_opaqueOnHover) ApplyAlpha(1);
-            UpdateDim();
-        };
-        PointerExited += (_, _) =>
-        {
-            _hover = false;
-            HeaderButtons.IsVisible = false;
-            ApplyAlpha(_baseOpacity);
-            UpdateDim();
-        };
+        PointerEntered += (_, _) => SetHover(true);
+        PointerExited += (_, _) => SetHover(false);
 
         ExpandButton.Click += (_, _) => ExpandToggleRequested?.Invoke();
         SettingsButton.Click += (_, _) => SettingsRequested?.Invoke();
@@ -121,6 +110,7 @@ public partial class WidgetWindow : Window
         UpdateDownloadButton.Click += (_, _) => UpdateDownloadRequested?.Invoke();
         UpdateDismissButton.Click += (_, _) => { HideUpdate(); UpdateDismissed?.Invoke(); };
         Panel.SizeChanged += KeepRightEdgeAnchored;
+        InitView();
     }
 
     private void OnPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -161,6 +151,7 @@ public partial class WidgetWindow : Window
     {
         double old = _lastWidth;
         _lastWidth = e.NewSize.Width;
+        if (InWindow) { _lastWidth = 0; return; } // the panel is as wide as its window there
         if (old <= 0 || Math.Abs(e.NewSize.Width - old) < 0.5 || !IsVisible) return;
 
         double s = RenderScaling;
@@ -184,6 +175,7 @@ public partial class WidgetWindow : Window
     {
         _topmost = on;
         Topmost = on;
+        if (_host != null) _host.Topmost = on;
     }
 
     /// <summary>Resting opacity (down to almost invisible) and whether hovering brings the widget back to full.</summary>
@@ -194,8 +186,11 @@ public partial class WidgetWindow : Window
         ApplyAlpha(opaqueOnHover && IsPointerOver ? 1 : value);
     }
 
-    /// <summary>Fades only the panel background; text, bars, gauges and banners keep their full colour.</summary>
-    private void ApplyAlpha(double opacity) => AppTheme.SetPanelAlpha(Math.Clamp(opacity, 0, 1));
+    /// <summary>
+    /// Fades only the panel background; text, bars, gauges and banners keep their full colour.
+    /// A window (or a whole screen) is always solid: there the panel is the window's own background.
+    /// </summary>
+    private void ApplyAlpha(double opacity) => AppTheme.SetPanelAlpha(InWindow ? 1 : Math.Clamp(opacity, 0, 1));
 
     // ===== Screen care (OLED) =====
     /// <summary>Pixel shift walks the widget around its position; dim-when-idle fades the content after a few quiet minutes.</summary>
@@ -221,6 +216,11 @@ public partial class WidgetWindow : Window
     /// <summary>Moves on to the clock's current step. Not under the pointer or mid-drag: the widget must not slip away from a click.</summary>
     private void StepShift()
     {
+        if (InWindow)
+        {
+            if (!_hover) ApplyContentShift();
+            return;
+        }
         if (!IsVisible || _hover || _moveSettle.IsEnabled) return;
         var target = CurrentShift();
         if (target == _shift) return;
@@ -252,6 +252,12 @@ public partial class WidgetWindow : Window
     /// <summary>Raises the widget above other windows once, without pinning it there.</summary>
     public void BringToFront()
     {
+        if (InWindow)
+        {
+            Reveal();
+            _host?.Activate();
+            return;
+        }
         if (!IsVisible) Show();
         if (_topmost) return;
         Topmost = true;
@@ -305,6 +311,7 @@ public partial class WidgetWindow : Window
     public void ApplyLanguage()
     {
         ToolTip.SetTip(SettingsButton, Loc.T("Settings"));
+        if (FullScreenIcon.Data != null) UpdateViewTexts(); // not yet during construction
         ArmedText.Text = Loc.T("ARMED");
         AckButton.Content = Loc.T("Acknowledge");
         ToolTip.SetTip(AckButton, Loc.T("Stop the flashing and alarm until a new fault occurs"));
@@ -353,7 +360,8 @@ public partial class WidgetWindow : Window
     public void SetExpanded(bool expanded)
     {
         _expanded = expanded;
-        Panel.Width = expanded ? ExpandedWidth : CompactWidth;
+        if (InWindow) Body.ColumnWidth = expanded ? ColumnFlow.ExpandedColumn : ColumnFlow.CompactColumn;
+        else Panel.Width = expanded ? ExpandedWidth : CompactWidth;
         ExpandButton.Content = expanded ? "⤡" : "⤢";
         ToolTip.SetTip(ExpandButton, expanded ? Loc.T("Compact view (double-click)") : Loc.T("Expanded view (double-click)"));
 
@@ -364,7 +372,7 @@ public partial class WidgetWindow : Window
             p.Peak.IsVisible = expanded;
         }
         foreach (var t in _temps) t.Max.IsVisible = expanded;
-        Graph.Height = expanded ? 130 : 64;
+        Graph.MinHeight = expanded ? 130 : 64;
         SessionRow.IsVisible = expanded;
         FaultPanel.IsVisible = !expanded;
         FaultTable.IsVisible = expanded;

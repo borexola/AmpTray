@@ -22,6 +22,15 @@ public sealed class Settings
     public bool CheckUpdates { get; set; } = true;   // one anonymous GitHub releases query per launch
     public bool StartupConfigured { get; set; }      // first run registers "Start with Windows" once; the user can turn it off
 
+    // Window and full-screen mode: the same panels in an ordinary, resizable window, or over a whole screen.
+    public string View { get; set; } = Ui.ViewModes.Widget; // "Widget", "Window" or "FullScreen"
+    public string FullScreenMonitor { get; set; } = "";     // display the full-screen view goes to; "" = the one the window is on
+    public double? WindowLeft { get; set; }                  // where the window (not the widget) was left
+    public double? WindowTop { get; set; }
+    public double WindowWidth { get; set; } = 960;
+    public double WindowHeight { get; set; } = 540;
+    public bool WindowMaximized { get; set; }
+
     // Panels
     public bool ShowWires { get; set; } = true;
     public bool ShowTemps { get; set; } = true;
@@ -63,6 +72,9 @@ public sealed class Settings
     public ShutdownSettings Shutdown { get; set; } = new();
 
     public const double MinOpacity = 0.05;
+
+    /// <summary>Smallest size of the window in window mode.</summary>
+    public const double MinWindowWidth = 260, MinWindowHeight = 160;
 
     // SpecialFolderOption.Create: on Linux GetFolderPath returns "" while ~/.config or ~/Documents
     // does not exist yet, which would put these files in the working directory. Windows always has them.
@@ -110,6 +122,12 @@ public sealed class Settings
         s.AlarmVolume = Math.Clamp(s.AlarmVolume, 5, 100);
         s.GpuIndex = Math.Max(0, s.GpuIndex);
         s.LogIntervalSeconds = Math.Max(0, s.LogIntervalSeconds);
+        s.View = Ui.ViewModes.Normalize(s.View);
+        s.FullScreenMonitor ??= "";
+        s.WindowWidth = double.IsFinite(s.WindowWidth) ? Math.Clamp(s.WindowWidth, MinWindowWidth, 20000) : 960;
+        s.WindowHeight = double.IsFinite(s.WindowHeight) ? Math.Clamp(s.WindowHeight, MinWindowHeight, 20000) : 540;
+        if (s.WindowLeft is double wl && !double.IsFinite(wl)) s.WindowLeft = null;
+        if (s.WindowTop is double wt && !double.IsFinite(wt)) s.WindowTop = null;
         // Clearing faults is never on without the risk having been accepted.
         if (!s.ClearFaultsRiskAccepted) s.AllowClearFaults = false;
         return s;

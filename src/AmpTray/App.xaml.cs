@@ -39,7 +39,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     private Forms.ContextMenuStrip? _menu;
     private Forms.ToolStripMenuItem? _showItem, _expandedItem, _topmostItem, _clickThroughItem, _logItem, _ackItem, _clearFaultsItem;
     private Forms.ToolStripMenuItem? _wiresItem, _tempsItem, _graphItem, _faultsItem, _gpuItem, _themeMenu;
-    private Forms.ToolStripMenuItem? _panelsMenu, _openLogItem, _settingsItem, _exitItem, _updateItem;
+    private Forms.ToolStripMenuItem? _panelsMenu, _viewMenu, _openLogItem, _settingsItem, _exitItem, _updateItem;
     private UpdateInfo? _update;
 
     private string? _port;
@@ -139,7 +139,9 @@ public partial class App : System.Windows.Application, ISettingsHost
     private void StartUp(StartupEventArgs e)
     {
         _settings = Settings.Load();
-        _settings.Expanded = false; // always start compact; expanded is a per-session view
+        // The floating widget always starts compact (expanded is a per-session view); a window or a
+        // full-screen panel comes back the way it was left.
+        if (_settings.View == Ui.ViewModes.Widget) _settings.Expanded = false;
         ApplyInstallerLanguage(_settings);
         if (!_settings.StartupConfigured)
         {
@@ -156,6 +158,18 @@ public partial class App : System.Windows.Application, ISettingsHost
         _window = new WidgetWindow();
         _window.MenuRequested += () => _menu?.Show(Forms.Cursor.Position);
         _window.Moved += SavePosition;
+        _window.Saved = new WidgetWindow.Placement(_settings.WindowLeft, _settings.WindowTop, _settings.WindowWidth, _settings.WindowHeight, _settings.WindowMaximized);
+        _window.WindowMoved += p =>
+        {
+            _settings.WindowLeft = p.Left;
+            _settings.WindowTop = p.Top;
+            _settings.WindowWidth = p.Width;
+            _settings.WindowHeight = p.Height;
+            _settings.WindowMaximized = p.Maximized;
+            _settings.Save();
+        };
+        _window.ViewRequested += SetView;
+        _window.HiddenByUser += () => { _settings.Visible = false; _settings.Save(); RefreshMenu(); };
         _window.ExpandToggleRequested += () => { _settings.Expanded = !_settings.Expanded; ApplySettings(); };
         _window.SettingsRequested += OpenSettings;
         _window.AcknowledgeRequested += Acknowledge;
@@ -188,7 +202,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
         ApplySettings();
-        if (_settings.Visible) _window.Show();
+        if (_settings.Visible) _window.Reveal();
         _poller.Start();
         _gpu.Start();
         if (_settings.CheckUpdates) _ = CheckForUpdatesAsync();
@@ -236,7 +250,11 @@ public partial class App : System.Windows.Application, ISettingsHost
     private void OnTimeChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(() => ResetShutdownTimers("system clock changed"));
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e) =>
-        Dispatcher.BeginInvoke(() => { if (_alerting) StartAlert(_alertMessage, raise: false); }); // re-cover the monitors
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_alerting) StartAlert(_alertMessage, raise: false); // re-cover the monitors
+            _window?.ScreensChanged(); // a full-screen view follows its screen
+        });
 
     private void ResetShutdownTimers(string why)
     {
@@ -271,7 +289,7 @@ public partial class App : System.Windows.Application, ISettingsHost
 
     private void UpdateFps()
     {
-        if (_window == null || !_window.IsVisible || !_settings.ShowFps) return;
+        if (_window == null || !_window.Shown || !_settings.ShowFps) return;
 
         // Keep the previous snapshot for a moment if this read failed (file being replaced by the service).
         var snap = FpsSnapshot.TryRead();
@@ -366,7 +384,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             _update = info;
             _window?.ShowUpdate(info);
             RefreshMenu();
-            if (_window?.IsVisible != true && _settings.Notify)
+            if (_window?.Shown != true && _settings.Notify)
                 _tray?.ShowBalloonTip(8000, "AmpTray", Loc.F("AmpTray {0} is available", info.Tag), Forms.ToolTipIcon.Info);
         });
     }
@@ -448,9 +466,16 @@ public partial class App : System.Windows.Application, ISettingsHost
 
         Theme.Apply(Theme.Resolve(s));
         Loc.Apply(s.Language);
+        _window.SetView(s.View, s.FullScreenMonitor);
         // "Always on top" also decides whether the widget, fault flash and countdown are pushed back above games.
         TopmostKeeper.Enabled = s.Topmost;
         _window.SetTopmost(s.Topmost);
+        if (_settingsWindow != null)
+        {
+            KeepInFront(_settingsWindow);
+            // The view may have been changed from the panel (its button, F11, Esc) or the tray menu.
+            _settingsWindow.SyncFromSettings();
+        }
         _window.SetClickThrough(s.ClickThrough);
         _window.SetOpacity(Math.Clamp(s.Opacity, Settings.MinOpacity, 1.0), s.OpaqueOnHover);
         _window.SetScreenCare(s.PixelShift, s.DimWhenIdle);
@@ -545,7 +570,24 @@ public partial class App : System.Windows.Application, ISettingsHost
         _settingsWindow = new SettingsWindow(_settings, this, page);
         _settingsWindow.Closed += (_, _) => { _settingsWindow = null; Native.TrimMemory(); };
         _settingsWindow.Show();
+        KeepInFront(_settingsWindow);
         _settingsWindow.Activate();
+    }
+
+    /// <summary>
+    /// Keeps a dialog in front of the window or full-screen panel, which may be always on top and
+    /// cover the whole screen: the dialog belongs to it, and is always on top whenever it is. (Being
+    /// given an owner does not by itself lift a window that is already open above an always-on-top one.)
+    /// Over the floating widget it is an ordinary window again.
+    /// </summary>
+    private void KeepInFront(Window dialog)
+    {
+        var owner = _window?.DialogOwner;
+        bool top = owner is { Topmost: true };
+        if (ReferenceEquals(dialog.Owner, owner) && dialog.Topmost == top) return;
+        dialog.Owner = owner;
+        dialog.Topmost = top;
+        if (owner != null && dialog.IsVisible) dialog.Activate();
     }
 
     // ===== Device events (UI thread) =====
@@ -600,7 +642,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     /// </summary>
     private void CheckExclusiveFullscreen()
     {
-        if (_fullscreenHinted || !_settings.Topmost || _window?.IsVisible != true || _tray == null) return;
+        if (_fullscreenHinted || !_settings.Topmost || _window?.Shown != true || _tray == null) return;
         if ((DateTime.UtcNow - _fullscreenCheckedAt).TotalSeconds < 5) return;
         _fullscreenCheckedAt = DateTime.UtcNow;
         if (!TopmostKeeper.IsExclusiveFullscreenActive()) return;
@@ -712,6 +754,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             AppLog.Info("shutdown", "cancelled", "Shutdown cancelled by user: " + reason);
             RefreshMenu();
         };
+        _countdown.Owner = _window?.DialogOwner; // in front of a full-screen panel, whatever is clicked
         _countdown.Show();
 
         void Execute(string why)
@@ -778,6 +821,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         test.Elapsed += () => _tray?.ShowBalloonTip(5000, Loc.T("Auto shutdown dry run finished"),
             cfg.Enabled ? Loc.T("This is the point where Windows would be told to shut down (forced).") : Loc.T("Auto shutdown is currently disarmed."),
             Forms.ToolTipIcon.Info);
+        test.Owner = _window?.DialogOwner;
         test.Show();
     }
 
@@ -838,7 +882,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         // this option additionally un-hides and raises the widget.
         if (raise && _settings.BringToFront && _window != null)
         {
-            if (!_window.IsVisible) SetVisible(true);
+            if (!_window.Shown) SetVisible(true);
             _window.BringToFront();
         }
         RefreshMenu();
@@ -950,10 +994,19 @@ public partial class App : System.Windows.Application, ISettingsHost
         _settings.Save();
     }
 
+    /// <summary>Switches between the floating widget, a window and full screen (on <paramref name="screen"/>, "" = where it is).</summary>
+    public void SetView(string view, string screen)
+    {
+        _settings.View = Ui.ViewModes.Normalize(view);
+        if (_settings.View == Ui.ViewModes.FullScreen) _settings.FullScreenMonitor = screen ?? "";
+        ApplySettings();
+        if (_window?.Shown != true) SetVisible(true);
+    }
+
     private void SetVisible(bool visible)
     {
         if (_window == null) return;
-        if (visible) _window.Show(); else _window.Hide();
+        if (visible) _window.Reveal(); else _window.Conceal();
         _settings.Visible = visible;
         _settings.Save();
         RefreshMenu();
@@ -978,8 +1031,12 @@ public partial class App : System.Windows.Application, ISettingsHost
 
         _ackItem = Item("", Acknowledge);
         _clearFaultsItem = Item("", ClearDeviceFaults);
-        _showItem = Item("", () => SetVisible(!(_window?.IsVisible ?? false)));
+        _showItem = Item("", () => SetVisible(!(_window?.Shown ?? false)));
         _expandedItem = Item("", () => { _settings.Expanded = !_settings.Expanded; ApplySettings(); });
+
+        _viewMenu = new Forms.ToolStripMenuItem();
+        _viewMenu.DropDownItems.Add(new Forms.ToolStripMenuItem()); // so the arrow shows; filled when the submenu opens
+        _viewMenu.DropDownOpening += (_, _) => FillViewMenu();
 
         _panelsMenu = new Forms.ToolStripMenuItem();
         _wiresItem = Item("", () => { _settings.ShowWires = !_settings.ShowWires; ApplySettings(); });
@@ -1014,6 +1071,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             _clearFaultsItem,
             _showItem,
             _expandedItem,
+            _viewMenu,
             _panelsMenu,
             _themeMenu,
             new Forms.ToolStripSeparator(),
@@ -1032,11 +1090,39 @@ public partial class App : System.Windows.Application, ISettingsHost
         _tray = new Forms.NotifyIcon { ContextMenuStrip = _menu, Visible = true };
         _tray.MouseClick += (_, e) =>
         {
-            if (e.Button == Forms.MouseButtons.Left) SetVisible(!(_window?.IsVisible ?? false));
+            if (e.Button == Forms.MouseButtons.Left) SetVisible(!(_window?.Shown ?? false));
         };
         ApplyMenuTexts();
         RefreshMenu();
         UpdateTray();
+    }
+
+    /// <summary>Floating widget, window or full screen; with several screens, also which one to fill.</summary>
+    private void FillViewMenu()
+    {
+        if (_viewMenu == null) return;
+        var items = _viewMenu.DropDownItems;
+        items.Clear();
+        void Add(string text, bool check, Action click)
+        {
+            var item = new Forms.ToolStripMenuItem(text) { Checked = check };
+            item.Click += (_, _) => click();
+            items.Add(item);
+        }
+        string view = _settings.View;
+        Add(Loc.T("Floating widget"), view == Ui.ViewModes.Widget, () => SetView(Ui.ViewModes.Widget, ""));
+        Add(Loc.T("Window"), view == Ui.ViewModes.Window, () => SetView(Ui.ViewModes.Window, ""));
+        Add(Loc.T("Full screen"), view == Ui.ViewModes.FullScreen, () => SetView(Ui.ViewModes.FullScreen, _window?.CurrentScreen() ?? ""));
+        var screens = Forms.Screen.AllScreens;
+        if (screens.Length < 2) return;
+        items.Add(new Forms.ToolStripSeparator());
+        for (int i = 0; i < screens.Length; i++)
+        {
+            var sc = screens[i];
+            string label = $"{i + 1}: {sc.Bounds.Width}×{sc.Bounds.Height}" + (sc.Primary ? " (" + Loc.T("primary") + ")" : "");
+            Add(Loc.F("Full screen on {0}", label), view == Ui.ViewModes.FullScreen && _settings.FullScreenMonitor == sc.DeviceName,
+                () => SetView(Ui.ViewModes.FullScreen, sc.DeviceName));
+        }
     }
 
     private void ApplyMenuTexts()
@@ -1047,6 +1133,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         _clearFaultsItem!.Text = Loc.T("Clear device faults");
         _showItem!.Text = Loc.T("Show widget");
         _expandedItem!.Text = Loc.T("Expanded view");
+        _viewMenu!.Text = Loc.T("Show as");
         _panelsMenu!.Text = Loc.T("Panels");
         _wiresItem!.Text = Loc.T("Wires");
         _tempsItem!.Text = Loc.T("Temperatures");
@@ -1074,7 +1161,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         var s = _settings;
         _ackItem!.Visible = _alerting;
         _clearFaultsItem!.Visible = _canClear;
-        _showItem!.Checked = _window?.IsVisible ?? s.Visible;
+        _showItem!.Checked = _window?.Shown ?? s.Visible;
         _expandedItem!.Checked = s.Expanded;
         _wiresItem!.Checked = s.ShowWires;
         _tempsItem!.Checked = s.ShowTemps;

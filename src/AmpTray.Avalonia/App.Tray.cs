@@ -37,7 +37,7 @@ public partial class App
         try
         {
             _tray = new TrayIcon { ToolTipText = "AmpTray", Menu = MenuModel.ToNativeMenu(_menu), IsVisible = true };
-            _tray.Clicked += (_, _) => SetVisible(!(_window?.IsVisible ?? false));
+            _tray.Clicked += (_, _) => SetVisible(!(_window?.Shown ?? false));
             TrayIcon.SetIcons(this, new TrayIcons { _tray });
         }
         catch (Exception ex)
@@ -90,12 +90,13 @@ public partial class App
             new()
             {
                 Text = () => Loc.T("Show widget"),
-                Checked = () => _window?.IsVisible ?? _settings.Visible,
+                Checked = () => _window?.Shown ?? _settings.Visible,
                 // Without a tray there is no way back to a hidden widget, so hiding is disabled there.
-                Enabled = () => _tray != null || !(_window?.IsVisible ?? true),
-                Click = () => SetVisible(!(_window?.IsVisible ?? false)),
+                Enabled = () => _tray != null || !(_window?.Shown ?? true),
+                Click = () => SetVisible(!(_window?.Shown ?? false)),
             },
             Toggle("Expanded view", () => _settings.Expanded, v => _settings.Expanded = v),
+            new() { Text = () => Loc.T("Show as"), ChildrenNow = ViewEntries },
             new()
             {
                 Text = () => Loc.T("Panels"),
@@ -120,6 +121,39 @@ public partial class App
             new() { Text = () => Loc.T("Settings…"), Click = () => OpenSettings(null) },
             new() { Text = () => Loc.T("Exit"), Click = ExitApp },
         };
+    }
+
+    /// <summary>Floating widget, window or full screen; with several screens, also which one to fill.</summary>
+    private List<MenuEntry> ViewEntries()
+    {
+        MenuEntry View(string text, string view) => new()
+        {
+            Text = () => Loc.T(text),
+            Checked = () => _settings.View == view,
+            Click = () => SetView(view, view == ViewModes.FullScreen ? _window?.CurrentScreen() ?? "" : ""),
+        };
+        var entries = new List<MenuEntry>
+        {
+            View("Floating widget", ViewModes.Widget),
+            View("Window", ViewModes.Window),
+            View("Full screen", ViewModes.FullScreen),
+        };
+        var screens = _window?.Screens.All;
+        if (screens is { Count: > 1 })
+        {
+            entries.Add(MenuEntry.Separator);
+            for (int i = 0; i < screens.Count; i++)
+            {
+                string key = ScreenNames.Key(screens[i]), label = ScreenNames.Label(screens[i], i);
+                entries.Add(new MenuEntry
+                {
+                    Text = () => Loc.F("Full screen on {0}", label),
+                    Checked = () => _settings.View == ViewModes.FullScreen && _settings.FullScreenMonitor == key,
+                    Click = () => SetView(ViewModes.FullScreen, key),
+                });
+            }
+        }
+        return entries;
     }
 
     private void UpdateTray(bool force = false)

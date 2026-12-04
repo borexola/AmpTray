@@ -83,7 +83,7 @@ public partial class App
         // Alarm and notification work with the widget hidden; this option additionally un-hides and raises the widget.
         if (raise && _settings.BringToFront && _window != null)
         {
-            if (!_window.IsVisible) SetVisible(true);
+            if (!_window.Shown) SetVisible(true);
             _window.BringToFront();
         }
         RefreshMenu();

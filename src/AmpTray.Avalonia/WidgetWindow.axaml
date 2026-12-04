@@ -18,12 +18,16 @@
 
     <!-- All visible text is assigned in code (ApplyLanguage) so it can be translated. The window is
          transparent; only the panel border carries the (fadeable) background, like the WPF widget. -->
-    <Grid>
+    <Grid Name="Root">
         <Border Name="Panel" Width="292" CornerRadius="12"
                 Background="{DynamicResource PanelFadeBrush}"
                 BorderBrush="{DynamicResource PanelBorderBrush}" BorderThickness="1">
             <Grid Name="Host">
-                <StackPanel Name="Body" Margin="14,12,14,12">
+                <!-- A stack in the floating widget; columns scaled to the window in window and full-screen mode.
+                     Its children are the panels that move as one: the top block, then one per section. -->
+                <c:FlowLines Name="BodyLines" Brush="{DynamicResource DividerBrush}" />
+                <c:FlowPanel Name="Body" Margin="14,12,14,12">
+                    <StackPanel Name="TopSection">
                     <!-- GPU temperatures (NVIDIA); shown whenever an NVIDIA GPU is present -->
                     <Grid Name="GpuStrip" IsVisible="False" Margin="0,0,0,10" ColumnDefinitions="*,Auto">
                         <TextBlock Name="GpuName" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"
@@ -59,6 +63,9 @@
                         <StackPanel Name="HeaderButtons" Grid.Column="1" Orientation="Horizontal" IsVisible="False"
                                     VerticalAlignment="Top" Margin="0,0,6,0">
                             <Button Name="ExpandButton" Classes="IconButton" Content="⤢" FontSize="13" />
+                            <Button Name="FullScreenButton" Classes="IconButton">
+                                <PathIcon Name="FullScreenIcon" />
+                            </Button>
                             <Button Name="SettingsButton" Classes="IconButton" Content="⚙" FontSize="13" />
                         </StackPanel>
 
@@ -105,6 +112,7 @@
                                     FontSize="10" Foreground="#0B1620" Margin="2,0,0,0" />
                         </Grid>
                     </Border>
+                    </StackPanel>
 
                     <!-- Wires -->
                     <StackPanel Name="WiresSection">
@@ -145,21 +153,21 @@
                                    Foreground="{DynamicResource TextMuted}" />
                     </StackPanel>
 
-                    <!-- Power graph -->
-                    <StackPanel Name="GraphSection">
+                    <!-- Power graph: the graph takes whatever height the section is given beyond its minimum -->
+                    <Grid Name="GraphSection" RowDefinitions="Auto,Auto,*,Auto">
                         <Border Classes="Divider" />
-                        <Grid>
+                        <Grid Grid.Row="1">
                             <TextBlock Name="PowerLabel" Classes="SectionLabel" />
                             <TextBlock Name="GraphStatsText" HorizontalAlignment="Right" Classes="SectionLabel"
                                        Foreground="{DynamicResource TextMuted}" FontWeight="Normal" />
                         </Grid>
-                        <c:PowerGraph Name="Graph" Height="64" />
-                        <Grid Name="SessionRow" IsVisible="False" Margin="0,8,0,0">
+                        <c:PowerGraph Name="Graph" Grid.Row="2" MinHeight="64" />
+                        <Grid Name="SessionRow" Grid.Row="3" IsVisible="False" Margin="0,8,0,0">
                             <TextBlock Name="SessionText" FontSize="11" Foreground="{DynamicResource TextSecondary}"
                                        VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,0" />
                             <Button Name="ResetStatsButton" Classes="PillButton" HorizontalAlignment="Right" />
                         </Grid>
-                    </StackPanel>
+                    </Grid>
 
                     <!-- Faults -->
                     <StackPanel Name="FaultsSection">
@@ -174,7 +182,7 @@
                         <Grid Name="FaultTable" IsVisible="False" />
                         <StackPanel Name="FaultEvents" IsVisible="False" Margin="0,8,0,0" />
                     </StackPanel>
-                </StackPanel>
+                </c:FlowPanel>
 
                 <!-- Red pulse layer for fault alerts -->
                 <Border Name="FlashLayer" CornerRadius="12" Background="{DynamicResource CritBrush}"

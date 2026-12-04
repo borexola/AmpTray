@@ -29,6 +29,8 @@ public partial class SettingsWindow : Window
     private readonly Dictionary<string, Action> _pages;
     private readonly Dictionary<string, RadioButton> _nav = new();
     private readonly List<Action> _pendingCommits = new();
+    // One per switch and selector on the page that is open: sets it to what the settings say now.
+    private readonly List<Action> _syncs = new();
     private string _current = "Panels";
     private bool _serviceChangeFailed;
 
@@ -94,7 +96,17 @@ public partial class SettingsWindow : Window
         _current = name;
         if (_nav.TryGetValue(name, out var nav) && nav.IsChecked != true) nav.IsChecked = true;
         Page.Children.Clear();
+        _syncs.Clear();
         _pages[name]();
+    }
+
+    /// <summary>
+    /// Something outside this window changed a setting (the button on the panel, F11, the tray
+    /// menu): the switches and selectors on the open page show the new value.
+    /// </summary>
+    public void SyncFromSettings()
+    {
+        foreach (var sync in _syncs) sync();
     }
 
     private void CommitPending()
@@ -121,7 +133,7 @@ public partial class SettingsWindow : Window
 
         Header(Loc.T("View"), null);
         Segmented(Loc.T("Layout"), new[] { (Loc.T("Compact"), false), (Loc.T("Expanded"), true) }, () => _s.Expanded, v => _s.Expanded = v);
-        Note(Loc.T("Expanded adds per-wire watts and peaks, temperature maxima, GPU details, a taller graph with session stats, and a full fault table with recent events. Double-click the widget to switch.") + " " + Loc.T("The widget always starts compact."));
+        Note(Loc.T("Expanded adds per-wire watts and peaks, temperature maxima, GPU details, a taller graph with session stats, and a full fault table with recent events. Double-click the widget to switch.") + " " + Loc.T("The widget always starts compact.") + " " + Loc.T("A window or a full screen starts the way it was left."));
 
         Header(Loc.T("Power graph"), null);
         Segmented(Loc.T("Time window"), new[] { (Loc.F("{0} min", 1), 60), (Loc.F("{0} min", 5), 300), (Loc.F("{0} min", 15), 900), (Loc.F("{0} h", 1), 3600) },
@@ -300,6 +312,20 @@ public partial class SettingsWindow : Window
 
     private void BuildWindowPage()
     {
+        Header(Loc.T("Show as"), null);
+        Segmented(Loc.T("View"), new[] { (Loc.T("Floating widget"), ViewModes.Widget), (Loc.T("Window"), ViewModes.Window), (Loc.T("Full screen"), ViewModes.FullScreen) },
+            () => _s.View, v => _host.SetView(v, _s.FullScreenMonitor));
+        if (Screens.All.Count > 1)
+        {
+            var screens = new List<(string, string)> { (Loc.T("Where it is"), "") };
+            for (int i = 0; i < Screens.All.Count; i++) screens.Add((ScreenNames.Label(Screens.All[i], i), ScreenNames.Key(Screens.All[i])));
+            // A screen that was chosen and is unplugged right now stays in the list, so opening this page doesn't lose it.
+            if (_s.FullScreenMonitor.Length > 0 && screens.All(o => o.Item2 != _s.FullScreenMonitor)) screens.Add((_s.FullScreenMonitor, _s.FullScreenMonitor));
+            Segmented(Loc.T("Full screen on"), screens.ToArray(), () => _s.FullScreenMonitor, v => _s.FullScreenMonitor = v);
+        }
+        Note(Loc.T("Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown.") + " " +
+             Loc.T("Opacity applies to the floating widget only."));
+
         Header(Loc.T("Window"), null);
         Toggle(Loc.T("Always on top"), Loc.T("Off: behaves like a normal window and goes behind others when you click elsewhere"),
             () => _s.Topmost, v => _s.Topmost = v);
@@ -425,6 +451,7 @@ public partial class SettingsWindow : Window
     {
         var cb = Switch(get(), Labelled(label, description));
         cb.Click += (_, _) => { set(cb.IsChecked == true); Changed(); };
+        _syncs.Add(() => { if (cb.IsChecked != get()) cb.IsChecked = get(); });
         Page.Children.Add(cb);
     }
 
@@ -444,6 +471,7 @@ public partial class SettingsWindow : Window
         {
             var rb = Segment(text, group, EqualityComparer<T>.Default.Equals(get(), value));
             rb.Click += (_, _) => { set(value); Changed(); };
+            _syncs.Add(() => { bool on = EqualityComparer<T>.Default.Equals(get(), value); if (rb.IsChecked != on) rb.IsChecked = on; });
             panel.Children.Add(rb);
         }
         Page.Children.Add(panel);

@@ -80,22 +80,8 @@ public partial class WidgetWindow : Window
         };
         MouseRightButtonUp += (_, _) => MenuRequested?.Invoke();
         // Hover buttons take no header space while hidden, so badges like ARMED aren't clipped.
-        MouseEnter += (_, _) =>
-        {
-            _hover = true;
-            HeaderButtons.Visibility = Visibility.Visible;
-            HeaderButtons.Opacity = 1;
-            if (_opaqueOnHover) ApplyAlpha(1);
-            UpdateDim();
-        };
-        MouseLeave += (_, _) =>
-        {
-            _hover = false;
-            HeaderButtons.Visibility = Visibility.Collapsed;
-            HeaderButtons.Opacity = 0;
-            ApplyAlpha(_baseOpacity);
-            UpdateDim();
-        };
+        MouseEnter += (_, _) => SetHover(true);
+        MouseLeave += (_, _) => SetHover(false);
         _care.Tick += (_, _) => { StepShift(); UpdateDim(); };
         _care.Start();
 
@@ -110,6 +96,7 @@ public partial class WidgetWindow : Window
         SizeChanged += KeepRightEdgeAnchored;
         // WPF finishes setting up its render target on the first frame; re-check the lock style after it.
         ContentRendered += (_, _) => ApplyExStyle();
+        InitView();
     }
 
     /// <summary>
@@ -119,6 +106,8 @@ public partial class WidgetWindow : Window
     private void KeepRightEdgeAnchored(object sender, SizeChangedEventArgs e)
     {
         if (!e.WidthChanged || e.PreviousSize.Width <= 0) return;
+        // Only between the widget's own two widths: not while its content is away in a window, nor when it comes back.
+        if (InWindow || e.PreviousSize.Width < CompactWidth - 1 || e.NewSize.Width < CompactWidth - 1) return;
         var source = PresentationSource.FromVisual(this);
         if (source?.CompositionTarget == null) return;
         var toDevice = source.CompositionTarget.TransformToDevice;
@@ -166,6 +155,11 @@ public partial class WidgetWindow : Window
         ApplyExStyle();
         // Games claim the top spot for themselves; this puts the widget back above them.
         if (on) TopmostKeeper.Register(this); else TopmostKeeper.Unregister(this);
+        if (_host != null)
+        {
+            _host.Topmost = on;
+            if (on) TopmostKeeper.Register(_host); else TopmostKeeper.Unregister(_host);
+        }
     }
 
     public void SetClickThrough(bool on)
@@ -193,7 +187,8 @@ public partial class WidgetWindow : Window
     /// </summary>
     private void ApplyAlpha(double opacity)
     {
-        opacity = Math.Clamp(opacity, 0, 1);
+        // A window (or a whole screen) is always solid: there the panel is the window's own background.
+        opacity = InWindow ? 1 : Math.Clamp(opacity, 0, 1);
         Theme.SetPanelAlpha(opacity);
         bool dark = Theme.IsDarkApplied();
         if (opacity == _appliedAlpha && dark == _appliedDark) return;
@@ -217,6 +212,8 @@ public partial class WidgetWindow : Window
         var host = (Grid)Body.Parent;
         if (!on)
         {
+            if (_halo.Count == 0) return;
+            Body.SizeChanged -= OnHaloContentSized;
             foreach (var r in _halo) host.Children.Remove(r);
             _halo.Clear();
             return;
@@ -225,24 +222,50 @@ public partial class WidgetWindow : Window
         {
             foreach (var (dx, dy) in new[] { (-1, 0), (1, 0), (0, -1), (0, 1) })
             {
+                // Each fills the cell the content is in and asks for no room of its own: with a size
+                // of its own (the content's) it kept the widget from ever getting smaller again.
                 var r = new Rectangle
                 {
                     IsHitTestVisible = false,
                     Margin = Body.Margin,
-                    HorizontalAlignment = HorizontalAlignment.Left,
-                    VerticalAlignment = VerticalAlignment.Top,
-                    OpacityMask = new VisualBrush(Body) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top },
+                    OpacityMask = new VisualBrush(Body)
+                    {
+                        Stretch = Stretch.None,
+                        AlignmentX = AlignmentX.Left,
+                        AlignmentY = AlignmentY.Top,
+                        ViewboxUnits = BrushMappingMode.Absolute,
+                        ViewportUnits = BrushMappingMode.Absolute,
+                    },
                     RenderTransform = new TranslateTransform(dx, dy),
                 };
-                r.SetBinding(WidthProperty, new System.Windows.Data.Binding(nameof(ActualWidth)) { Source = Body });
-                r.SetBinding(HeightProperty, new System.Windows.Data.Binding(nameof(ActualHeight)) { Source = Body });
                 host.Children.Insert(0, r);
                 _halo.Add(r);
             }
+            Body.SizeChanged += OnHaloContentSized;
+            FitHalo();
         }
         var fill = new SolidColorBrush(color);
         fill.Freeze();
         foreach (var r in _halo) r.Fill = fill;
+    }
+
+    private void OnHaloContentSized(object sender, SizeChangedEventArgs e) => FitHalo();
+
+    /// <summary>
+    /// The silhouettes show the content's whole box, from its top-left corner. Left to itself the
+    /// brush starts at the first thing that is drawn, a few pixels in, and the outline sits that much off.
+    /// </summary>
+    private void FitHalo()
+    {
+        // The brush sees the content where it sits in its parent (after its margin).
+        var at = VisualTreeHelper.GetOffset(Body);
+        var size = new Size(Math.Max(1, Body.ActualWidth), Math.Max(1, Body.ActualHeight));
+        foreach (var r in _halo)
+        {
+            var mask = (VisualBrush)r.OpacityMask;
+            mask.Viewbox = new Rect(new Point(at.X, at.Y), size);
+            mask.Viewport = new Rect(size);
+        }
     }
 
     // ===== Screen care (OLED) =====
@@ -263,6 +286,15 @@ public partial class WidgetWindow : Window
     /// <summary>Moves on to the clock's current step. Not under the pointer: the widget must not slip away from a click or a drag.</summary>
     private void StepShift()
     {
+        if (InWindow)
+        {
+            // A window that fills a screen cannot walk around: the content moves inside it instead.
+            if (_hover || _host == null) return;
+            var (cx, cy) = _pixelShift ? Ui.PixelOrbit.OffsetAt(Ui.PixelOrbit.StepAt(DateTime.UtcNow)) : (0, 0);
+            var scale = VisualTreeHelper.GetDpi(_host);
+            Body.Shift = new Vector(cx * Math.Max(1, Math.Round(scale.DpiScaleX)) / scale.DpiScaleX, cy * Math.Max(1, Math.Round(scale.DpiScaleY)) / scale.DpiScaleY);
+            return;
+        }
         if (!IsVisible || _hover || double.IsNaN(Left) || double.IsNaN(Top)) return;
         double x = 0, y = 0;
         if (_pixelShift)
@@ -298,6 +330,12 @@ public partial class WidgetWindow : Window
     /// <summary>Raises the widget above other windows once, without pinning it there.</summary>
     public void BringToFront()
     {
+        if (InWindow)
+        {
+            Reveal();
+            _host?.Activate();
+            return;
+        }
         if (!IsVisible) Show();
         if (_topmost) return;
         Topmost = true;
@@ -356,6 +394,7 @@ public partial class WidgetWindow : Window
     public void ApplyLanguage()
     {
         SettingsButton.ToolTip = Loc.T("Settings");
+        if (FullScreenIcon.Data != null) UpdateViewTexts(); // not yet during construction
         ArmedText.Text = Loc.T("ARMED");
         AckButton.Content = Loc.T("Acknowledge");
         AckButton.ToolTip = Loc.T("Stop the flashing and alarm until a new fault occurs");
@@ -404,7 +443,8 @@ public partial class WidgetWindow : Window
     public void SetExpanded(bool expanded)
     {
         _expanded = expanded;
-        Panel.Width = expanded ? ExpandedWidth : CompactWidth;
+        if (InWindow) Body.ColumnWidth = expanded ? Ui.ColumnFlow.ExpandedColumn : Ui.ColumnFlow.CompactColumn;
+        else Panel.Width = expanded ? ExpandedWidth : CompactWidth;
         ExpandButton.Content = expanded ? "" : "";
         ExpandButton.ToolTip = expanded ? Loc.T("Compact view (double-click)") : Loc.T("Expanded view (double-click)");
 
@@ -415,7 +455,7 @@ public partial class WidgetWindow : Window
             p.Peak.Visibility = Vis(expanded);
         }
         foreach (var t in _temps) t.Max.Visibility = Vis(expanded);
-        Graph.Height = expanded ? 130 : 64;
+        Graph.MinHeight = expanded ? 130 : 64;
         SessionRow.Visibility = Vis(expanded);
         FaultPanel.Visibility = Vis(!expanded);
         FaultTable.Visibility = Vis(expanded);
@@ -443,6 +483,7 @@ public partial class WidgetWindow : Window
     /// <summary>Re-applies theme-derived values that are not resource references.</summary>
     public void RefreshTheme()
     {
+        _host?.ApplyTitleBarTheme();
         Graph.InvalidateVisual();
         InvalidateFaults();
         if (_last != null && _stats != null) ShowSample(_last, _port, _stats);

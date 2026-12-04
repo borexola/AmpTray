@@ -15,6 +15,8 @@ public sealed class MenuEntry
     public Func<bool>? Enabled { get; init; }
     public Action? Click { get; init; }
     public List<MenuEntry>? Children { get; init; }
+    /// <summary>A submenu whose entries are worked out each time the menu is built (the list of screens).</summary>
+    public Func<List<MenuEntry>>? ChildrenNow { get; init; }
     public bool IsSeparator { get; init; }
 }
 
@@ -37,7 +39,7 @@ public static class MenuModel
             var m = new MenuItem { Header = e.Text() };
             if (e.Checked != null) { m.ToggleType = MenuItemToggleType.CheckBox; m.IsChecked = e.Checked(); }
             if (e.Enabled != null) m.IsEnabled = e.Enabled();
-            if (e.Children != null) foreach (var c in Items(e.Children)) m.Items.Add(c);
+            if ((e.Children ?? e.ChildrenNow?.Invoke()) is { } children) foreach (var c in Items(children)) m.Items.Add(c);
             if (e.Click is Action click) m.Click += (_, _) => click();
             yield return m;
         }
@@ -53,7 +55,7 @@ public static class MenuModel
             var m = new NativeMenuItem(e.Text());
             if (e.Checked != null) { m.ToggleType = NativeMenuItemToggleType.CheckBox; m.IsChecked = e.Checked(); }
             if (e.Enabled != null) m.IsEnabled = e.Enabled();
-            if (e.Children != null) m.Menu = ToNativeMenu(e.Children);
+            if ((e.Children ?? e.ChildrenNow?.Invoke()) is { } children) m.Menu = ToNativeMenu(children);
             if (e.Click is Action click) m.Click += (_, _) => click();
             menu.Items.Add(m);
         }
