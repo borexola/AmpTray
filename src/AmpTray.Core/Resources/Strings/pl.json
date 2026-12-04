@@ -326,5 +326,17 @@
   "Pixel shift": "Przesuwanie pikseli",
   "Moves the widget by one pixel a minute, within a few pixels, so static text wears an OLED screen evenly": "Przesuwa widżet o jeden piksel na minutę, w obrębie kilku pikseli, aby nieruchomy tekst równomiernie zużywał ekran OLED",
   "Dim when idle": "Przyciemniaj w bezczynności",
-  "After {0} minutes with everything OK and the mouse elsewhere, the widget dims to spare OLED screens. Hovering or any warning brings it back. Works with dark themes.": "Po {0} minutach, gdy wszystko jest w porządku, a mysz jest gdzie indziej, widżet przyciemnia się, aby oszczędzać ekrany OLED. Najechanie myszą lub dowolne ostrzeżenie przywraca jasność. Działa z ciemnymi motywami."
+  "After {0} minutes with everything OK and the mouse elsewhere, the widget dims to spare OLED screens. Hovering or any warning brings it back. Works with dark themes.": "Po {0} minutach, gdy wszystko jest w porządku, a mysz jest gdzie indziej, widżet przyciemnia się, aby oszczędzać ekrany OLED. Najechanie myszą lub dowolne ostrzeżenie przywraca jasność. Działa z ciemnymi motywami.",
+  "Leave full screen (F11 or Esc)": "Wyjdź z pełnego ekranu (F11 lub Esc)",
+  "Full screen on this screen (F11)": "Pełny ekran na tym ekranie (F11)",
+  "Show as": "Pokaż jako",
+  "Floating widget": "Pływający widżet",
+  "Full screen": "Pełny ekran",
+  "Full screen on {0}": "Pełny ekran na: {0}",
+  "Full screen on": "Pełny ekran na ekranie",
+  "Where it is": "Tam, gdzie jest",
+  "A window or a full screen starts the way it was left.": "Okno lub pełny ekran uruchamia się w takim stanie, w jakim je zostawiono.",
+  "Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown.": "Okno to zwykłe okno: zmieniaj jego rozmiar, maksymalizuj je lub przyciągaj do boku ekranu, a panele przestawią się i przeskalują, aby się zmieścić. Pełny ekran wypełnia jeden ekran, na przykład panel czujników lub dodatkowy monitor. F11 włącza i wyłącza pełny ekran, a Esc go zamyka. Panele i Układ określają, co jest wyświetlane.",
+  "Lock (click-through) and Opacity apply to the floating widget only.": "Zablokuj (kliknięcia przechodzą) i Przezroczystość dotyczą tylko pływającego widżetu.",
+  "Opacity applies to the floating widget only.": "Przezroczystość dotyczy tylko pływającego widżetu."
 }

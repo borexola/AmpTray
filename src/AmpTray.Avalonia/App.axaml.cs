@@ -64,14 +64,28 @@ public partial class App : Application
         TaskScheduler.UnobservedTaskException += (_, ex) => { ex.SetObserved(); AppLog.Error("app", "task", "Unobserved task exception", ex.Exception); };
 
         _settings = Settings.Load();
-        _settings.Expanded = false; // always start compact; expanded is a per-session view
+        // The floating widget always starts compact (expanded is a per-session view); a window or a
+        // full-screen panel comes back the way it was left.
+        if (_settings.View == Ui.ViewModes.Widget) _settings.Expanded = false;
         AppTheme.Apply(AppTheme.Resolve(_settings));
         Loc.Apply(_settings.Language);
         Loc.Changed += OnLanguageChanged;
 
         _window = new WidgetWindow();
-        _window.MenuRequested += () => _window.ContextMenu = BuildMenu();
+        _window.Saved = new WidgetWindow.Placement(_settings.Left, _settings.Top, _settings.WindowLeft, _settings.WindowTop,
+            _settings.WindowWidth, _settings.WindowHeight, _settings.WindowMaximized);
+        _window.MenuRequested += () => _window.Surface.ContextMenu = BuildMenu();
         _window.Moved += (l, t) => { _settings.Left = l; _settings.Top = t; _settings.Save(); };
+        _window.WindowMoved += p =>
+        {
+            _settings.WindowLeft = p.WindowLeft;
+            _settings.WindowTop = p.WindowTop;
+            _settings.WindowWidth = p.WindowWidth;
+            _settings.WindowHeight = p.WindowHeight;
+            _settings.WindowMaximized = p.WindowMaximized;
+            _settings.Save();
+        };
+        _window.ViewRequested += SetView;
         _window.ExpandToggleRequested += () => { _settings.Expanded = !_settings.Expanded; ApplySettings(); };
         _window.SettingsRequested += () => OpenSettings(null);
         _window.AcknowledgeRequested += Acknowledge;
@@ -87,7 +101,8 @@ public partial class App : Application
             if (_last != null) _window.ShowSample(_last, _port ?? "?", _stats);
             if (_lastGpu != null) _window.ShowGpu(_lastGpu, _gpuStats);
         };
-        _desktop!.MainWindow = _window;
+        // The main window is shown when the app starts: only where the floating widget is what should be on screen.
+        if (_settings.Visible && _settings.View == Ui.ViewModes.Widget) _desktop!.MainWindow = _window;
 
         InitShutdown();
         InitFaults();
@@ -117,7 +132,8 @@ public partial class App : Application
         trim.Start();
 
         // Optional switches: --settings[:Page] opens the settings window, --test-alert fires the 5 s test alert,
-        // --screenshot:<file.png> (developer) saves the widget after 8 s and exits.
+        // --screenshot:<file.png> (developer) saves the widget after a few seconds and exits; with
+        // --panel:<width>x<height> it saves the window-mode layout at that size instead, whatever the screen.
         var settingsArg = args.FirstOrDefault(a => a.StartsWith("--settings", StringComparison.OrdinalIgnoreCase));
         if (settingsArg != null) OpenSettings(settingsArg.Contains(':') ? settingsArg[(settingsArg.IndexOf(':') + 1)..] : null);
         if (args.Contains("--test-alert", StringComparer.OrdinalIgnoreCase))
@@ -129,7 +145,11 @@ public partial class App : Application
         {
             var delayArg = args.FirstOrDefault(a => a.StartsWith("--screenshot-delay:", StringComparison.OrdinalIgnoreCase));
             int delay = delayArg != null && int.TryParse(delayArg["--screenshot-delay:".Length..], out var d) ? d : 4;
-            ScheduleScreenshot(shot["--screenshot:".Length..], args.Contains("--expanded", StringComparer.OrdinalIgnoreCase), delay);
+            var panelArg = args.FirstOrDefault(a => a.StartsWith("--panel:", StringComparison.OrdinalIgnoreCase));
+            Size? panel = null;
+            if (panelArg?["--panel:".Length..].Split('x') is [var pw, var ph] && double.TryParse(pw, out double w) && double.TryParse(ph, out double h))
+                panel = new Size(w, h);
+            ScheduleScreenshot(shot["--screenshot:".Length..], args.Contains("--expanded", StringComparer.OrdinalIgnoreCase), delay, panel);
         }
     }
 
@@ -145,17 +165,46 @@ public partial class App : Application
     private void ShowWidget()
     {
         if (_window == null) return;
-        if (!_window.IsVisible)
+        if (!_window.Shown)
         {
-            _window.Show();
-            _window.PlaceWindow(_settings.Left, _settings.Top);
+            _window.Saved = _window.Saved with { Left = _settings.Left, Top = _settings.Top };
+            _window.Reveal();
         }
+    }
+
+    private Window? _dialogOwner;
+
+    /// <summary>
+    /// A window or full-screen panel would cover the app's own dialogs (Settings opens in the middle
+    /// of the screen): while it is shown the dialog belongs to it, so it stays in front whatever is
+    /// clicked, and is always on top whenever the panel is. Over the floating widget it is an ordinary window again.
+    /// </summary>
+    private void KeepInFront(Window dialog)
+    {
+        if (!dialog.IsVisible) return;
+        var owner = _window?.DialogOwner;
+        bool top = owner is { Topmost: true };
+        if (ReferenceEquals(_dialogOwner, owner) && dialog.Topmost == top) return;
+        _dialogOwner = owner;
+        X11Owner.Set(dialog, owner);
+        if (dialog.Topmost != top) dialog.Topmost = top;
+        if (owner != null) dialog.Activate();
+    }
+
+    /// <summary>Switches between the floating widget, a window and full screen (on <paramref name="screen"/>, "" = where it is).</summary>
+    public void SetView(string view, string screen)
+    {
+        _settings.View = Ui.ViewModes.Normalize(view);
+        if (_settings.View == Ui.ViewModes.FullScreen) _settings.FullScreenMonitor = screen ?? "";
+        _settings.Visible = true;
+        ApplySettings();
+        ShowWidget(); // also brings a minimized window back
     }
 
     public void SetVisible(bool on)
     {
         if (_window == null) return;
-        if (on) ShowWidget(); else _window.Hide();
+        if (on) ShowWidget(); else _window.Conceal();
         _settings.Visible = on;
         _settings.Save();
         RefreshMenu();
@@ -169,7 +218,14 @@ public partial class App : Application
 
         AppTheme.Apply(AppTheme.Resolve(s));
         Loc.Apply(s.Language);
+        _window.SetView(s.View, s.FullScreenMonitor);
         _window.SetTopmost(s.Topmost);
+        if (_settingsWindow != null)
+        {
+            KeepInFront(_settingsWindow);
+            // The view may have been changed from the panel (its button, F11, Esc) or the tray menu.
+            _settingsWindow.SyncFromSettings();
+        }
         _window.SetOpacity(Math.Clamp(s.Opacity, Settings.MinOpacity, 1.0), s.OpaqueOnHover);
         _window.SetScreenCare(s.PixelShift, s.DimWhenIdle);
         // Panel choices apply to the compact view; expanded always shows everything.
@@ -326,7 +382,7 @@ public partial class App : Application
     }
 
     /// <summary>Developer aid: renders the widget to a PNG from inside the app (the compositor hides it from X11 grabs).</summary>
-    private void ScheduleScreenshot(string path, bool expanded, int delaySeconds)
+    private void ScheduleScreenshot(string path, bool expanded, int delaySeconds, Size? panel = null)
     {
         var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(delaySeconds) };
         t.Tick += (_, _) =>
@@ -335,6 +391,11 @@ public partial class App : Application
             try
             {
                 if (expanded) { _settings.Expanded = true; ApplySettings(); }
+                if (panel is Size size && _window != null)
+                {
+                    if (_settings.View == Ui.ViewModes.Widget) SetView(Ui.ViewModes.Window, "");
+                    if (_window.Surface.Content is Control content) { content.Width = size.Width; content.Height = size.Height; }
+                }
                 Dispatcher.UIThread.Post(() =>
                 {
                     try

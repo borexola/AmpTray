@@ -17,7 +17,9 @@ public partial class App : ISettingsHost
         }
         _settingsWindow = new SettingsWindow(_settings, this, page);
         _settingsWindow.Closed += (_, _) => { _settingsWindow = null; Platform.PlatformServices.Current.TrimMemory(); };
+        _dialogOwner = null;
         _settingsWindow.Show();
+        KeepInFront(_settingsWindow);
         _settingsWindow.Activate();
     }
 

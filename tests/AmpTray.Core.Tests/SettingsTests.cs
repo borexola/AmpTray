@@ -36,6 +36,23 @@ public class SettingsNormalizeTests
     }
 
     [Fact]
+    public void A_hand_edited_view_falls_back_to_something_that_can_be_shown()
+    {
+        var s = Settings.Normalize(new Settings { View = "Kiosk", FullScreenMonitor = null!, WindowWidth = 3, WindowHeight = double.NaN, WindowLeft = double.NaN, WindowTop = double.PositiveInfinity });
+        Assert.Equal(Ui.ViewModes.Widget, s.View);
+        Assert.Equal("", s.FullScreenMonitor);
+        Assert.Equal(Settings.MinWindowWidth, s.WindowWidth);
+        Assert.Equal(540, s.WindowHeight);
+        Assert.Null(s.WindowLeft);
+        Assert.Null(s.WindowTop);
+
+        var kept = Settings.Normalize(new Settings { View = Ui.ViewModes.FullScreen, FullScreenMonitor = "DP-2", WindowLeft = -1200, WindowTop = 40 });
+        Assert.Equal(Ui.ViewModes.FullScreen, kept.View);
+        Assert.Equal("DP-2", kept.FullScreenMonitor);
+        Assert.Equal(-1200, kept.WindowLeft); // a screen to the left of the primary one has negative coordinates
+    }
+
+    [Fact]
     public void Defaults_are_safe()
     {
         var s = new Settings();
@@ -45,6 +62,7 @@ public class SettingsNormalizeTests
         Assert.Equal(1.0, s.Opacity);
         Assert.Equal(Loc.Auto, s.Language);
         Assert.False(s.LogEnabled);
+        Assert.Equal(Ui.ViewModes.Widget, s.View);
         Assert.False(s.ClearFaultsRiskAccepted);
         Assert.False(s.AllowClearFaults);
         Assert.False(s.CanClearFaults);

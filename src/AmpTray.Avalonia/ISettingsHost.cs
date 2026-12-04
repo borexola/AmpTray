@@ -4,6 +4,8 @@ namespace AmpTray.Avalonia;
 public interface ISettingsHost
 {
     void ApplySettings();
+    /// <summary>Switches the view and shows it, also when the widget was hidden.</summary>
+    void SetView(string view, string screen);
     void TestAlert();
     void TestShutdown();
     void PreviewOpacity(double opacity);

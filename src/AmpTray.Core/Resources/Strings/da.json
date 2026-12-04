@@ -326,5 +326,17 @@
   "Pixel shift": "Pixelforskydning",
   "Moves the widget by one pixel a minute, within a few pixels, so static text wears an OLED screen evenly": "Flytter widgetten én pixel i minuttet inden for nogle få pixels, så statisk tekst slider en OLED-skærm jævnt",
   "Dim when idle": "Dæmp ved inaktivitet",
-  "After {0} minutes with everything OK and the mouse elsewhere, the widget dims to spare OLED screens. Hovering or any warning brings it back. Works with dark themes.": "Efter {0} minutter, hvor alt er OK og musen er et andet sted, dæmpes widgetten for at skåne OLED-skærme. Den lyser op igen, når musen holdes over den, eller ved enhver advarsel. Virker med mørke temaer."
+  "After {0} minutes with everything OK and the mouse elsewhere, the widget dims to spare OLED screens. Hovering or any warning brings it back. Works with dark themes.": "Efter {0} minutter, hvor alt er OK og musen er et andet sted, dæmpes widgetten for at skåne OLED-skærme. Den lyser op igen, når musen holdes over den, eller ved enhver advarsel. Virker med mørke temaer.",
+  "Leave full screen (F11 or Esc)": "Forlad fuld skærm (F11 eller Esc)",
+  "Full screen on this screen (F11)": "Fuld skærm på denne skærm (F11)",
+  "Show as": "Vis som",
+  "Floating widget": "Flydende widget",
+  "Full screen": "Fuld skærm",
+  "Full screen on {0}": "Fuld skærm på {0}",
+  "Full screen on": "Fuld skærm på",
+  "Where it is": "Hvor den er",
+  "A window or a full screen starts the way it was left.": "Et vindue eller en fuld skærm starter, som det blev efterladt.",
+  "Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown.": "Vindue er et almindeligt vindue: tilpas størrelsen, maksimer det eller fastgør det til en side af skærmen, så omarrangeres og skaleres panelerne, så de passer. Fuld skærm fylder én skærm, til et sensorpanel eller en ekstra skærm. F11 slår fuld skærm til og fra, og Esc forlader den. Paneler og Layout bestemmer, hvad der vises.",
+  "Lock (click-through) and Opacity apply to the floating widget only.": "Lås (klik går igennem) og Gennemsigtighed gælder kun for den flydende widget.",
+  "Opacity applies to the floating widget only.": "Gennemsigtighed gælder kun for den flydende widget."
 }

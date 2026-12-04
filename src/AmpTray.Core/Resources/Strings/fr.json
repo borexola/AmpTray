@@ -326,5 +326,17 @@
   "Pixel shift": "Décalage de pixels",
   "Moves the widget by one pixel a minute, within a few pixels, so static text wears an OLED screen evenly": "Déplace le widget d'un pixel par minute, sur quelques pixels, pour que le texte fixe use un écran OLED de façon uniforme",
   "Dim when idle": "Atténuer au repos",
-  "After {0} minutes with everything OK and the mouse elsewhere, the widget dims to spare OLED screens. Hovering or any warning brings it back. Works with dark themes.": "Après {0} minutes sans alerte et avec la souris ailleurs, le widget s'atténue pour ménager les écrans OLED. Un survol ou le moindre avertissement lui rend sa luminosité. Fonctionne avec les thèmes sombres."
+  "After {0} minutes with everything OK and the mouse elsewhere, the widget dims to spare OLED screens. Hovering or any warning brings it back. Works with dark themes.": "Après {0} minutes sans alerte et avec la souris ailleurs, le widget s'atténue pour ménager les écrans OLED. Un survol ou le moindre avertissement lui rend sa luminosité. Fonctionne avec les thèmes sombres.",
+  "Leave full screen (F11 or Esc)": "Quitter le plein écran (F11 ou Échap)",
+  "Full screen on this screen (F11)": "Plein écran sur cet écran (F11)",
+  "Show as": "Afficher comme",
+  "Floating widget": "Widget flottant",
+  "Full screen": "Plein écran",
+  "Full screen on {0}": "Plein écran sur {0}",
+  "Full screen on": "Plein écran sur",
+  "Where it is": "Là où il se trouve",
+  "A window or a full screen starts the way it was left.": "Une fenêtre ou un plein écran démarre tel qu'il a été laissé.",
+  "Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown.": "Fenêtre est une fenêtre ordinaire : redimensionnez-la, agrandissez-la ou ancrez-la sur un côté de l'écran, et les panneaux se réorganisent et s'ajustent à sa taille. Plein écran remplit un écran, pour un écran de capteurs ou un moniteur secondaire. F11 active et désactive le plein écran et Échap le quitte. Panneaux et Disposition choisissent ce qui est affiché.",
+  "Lock (click-through) and Opacity apply to the floating widget only.": "Verrouiller (clics traversants) et Opacité ne s'appliquent qu'au widget flottant.",
+  "Opacity applies to the floating widget only.": "L'opacité ne s'applique qu'au widget flottant."
 }
