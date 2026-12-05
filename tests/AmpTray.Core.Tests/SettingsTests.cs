@@ -137,6 +137,30 @@ public class SettingsFileTests : IDisposable
     }
 
     [Fact]
+    public void Custom_alerts_are_saved_and_a_hand_edited_list_is_cleaned_on_load()
+    {
+        Assert.Empty(new Settings().CustomAlerts);
+
+        var s = new Settings();
+        s.CustomAlerts.Add(new AlertRule { Name = "GPU connector", Reading = AlertReading.TempTs1, Value = 65, Seconds = 5 });
+        s.CustomAlerts.Add(new AlertRule { Reading = AlertReading.WireVoltage, Below = true, Value = 11.2, Enabled = false });
+        s.Save();
+        var loaded = Settings.Load().CustomAlerts;
+        Assert.Equal(2, loaded.Count);
+        Assert.Equal(("GPU connector", AlertReading.TempTs1, 65d, 5d, true, false), (loaded[0].Name, loaded[0].Reading, loaded[0].Value, loaded[0].Seconds, loaded[0].Enabled, loaded[0].Below));
+        Assert.Equal((AlertReading.WireVoltage, 11.2, false, true), (loaded[1].Reading, loaded[1].Value, loaded[1].Enabled, loaded[1].Below));
+        Assert.Equal(s.CustomAlerts[0].Id, loaded[0].Id);
+
+        // By hand: a reading this version does not know, a limit far out of range, no list at all.
+        File.WriteAllText(Settings.FilePath, """{ "CustomAlerts": [ { "Reading": "Humidity", "Value": 3 }, { "Reading": "TempTs2", "Value": 9999, "Seconds": -4 }, null ] }""");
+        var cleaned = Settings.Load().CustomAlerts;
+        Assert.Single(cleaned);
+        Assert.Equal((AlertReading.TempTs2, 150d, 0d), (cleaned[0].Reading, cleaned[0].Value, cleaned[0].Seconds));
+        File.WriteAllText(Settings.FilePath, """{ "CustomAlerts": null }""");
+        Assert.Empty(Settings.Load().CustomAlerts);
+    }
+
+    [Fact]
     public void Missing_or_corrupt_file_gives_defaults()
     {
         Assert.Equal(1000, Settings.Load().PollMs);

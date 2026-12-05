@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Avalonia.Threading;
 using AmpTray.Device;
@@ -6,13 +7,18 @@ using AmpTray.Logging;
 
 namespace AmpTray.Avalonia;
 
-/// <summary>Fault alerts: widget flash and banner, alarm sound, desktop notification, acknowledge, test; clearing the device's faults.</summary>
+/// <summary>
+/// Alerts for device faults and for the user's own rules: widget flash and banner, alarm sound,
+/// desktop notification, acknowledge, test; clearing the device's faults.
+/// </summary>
 public partial class App
 {
     private readonly AlarmPlayer _alarm = new();
-    private ushort _lastFaultStatus;
+    private readonly AlertTracker _alerts = new();
+    private readonly AlertMonitor _customAlerts = new();
+    private IReadOnlyList<ActiveAlert> _raised = Array.Empty<ActiveAlert>();
+    private ushort _faultStatus;
     private ushort _lastLoggedFaults;
-    private ushort _ackMask;
     private bool _alerting, _testing;
     private bool _canClear, _clearSent;
     private string _alertMessage = "";
@@ -45,25 +51,50 @@ public partial class App
             RefreshMenu(); // the tray's "Clear device faults" entry follows the device
         }
 
-        ushort active = s.FaultStatus;
-        ushort fresh = (ushort)(active & ~_lastFaultStatus);
-        _lastFaultStatus = active;
+        _faultStatus = s.FaultStatus;
+        UpdateAlerts(deviceFresh: true, gpuFresh: false);
+    }
 
-        // A fault that clears and comes back should alert again.
-        _ackMask &= active;
+    /// <summary>
+    /// Brings the alert up to date with the device's faults and the user's own rules. Called for every
+    /// reading of the device or the GPU, and when the device goes away.
+    /// </summary>
+    private void UpdateAlerts(bool deviceFresh, bool gpuFresh)
+    {
+        var now = DateTime.Now;
+        // A GPU reading older than a few polls is stale (driver hiccup); don't let it keep an alert alive.
+        var gpu = _lastGpu != null && (now - _lastGpu.Timestamp).TotalSeconds < 10 ? _lastGpu : null;
+        var before = _raised;
+        _raised = _customAlerts.Evaluate(_last, gpu, now, _settings.CustomAlerts, deviceFresh, gpuFresh);
+        _window?.SetAlertedTemps(AlertMonitor.AlertedTemps(_raised, _settings.CustomAlerts, _last));
 
+        // A fault stays what it was while the device is away: it has not been seen to clear.
+        ushort active = _faultStatus;
+        var keys = SensorSnapshot.Decode(active).Select(AlertTracker.FaultKey).Concat(_raised.Select(a => AlertTracker.RuleKey(a.Id))).ToList();
+        var change = _alerts.Update(keys);
+
+        ushort fresh = 0;
+        foreach (var f in SensorSnapshot.Decode(active))
+            if (change.Fresh.Contains(AlertTracker.FaultKey(f))) fresh |= (ushort)(1 << (int)f);
         if (fresh != 0) AppLog.Warn("fault", "raised", "Fault reported: " + Names(fresh), ("status", $"0x{active:X4}"));
         else if (active == 0 && _lastLoggedFaults != 0) AppLog.Info("fault", "cleared", "All faults cleared");
         _lastLoggedFaults = active;
         if (fresh != 0 && _settings.Notify)
             Notifier.Send(Loc.T("WireView fault"), Names(fresh), Notifier.Urgency.Critical, 5000);
 
+        foreach (var a in _raised.Where(a => change.Fresh.Contains(AlertTracker.RuleKey(a.Id))))
+        {
+            AppLog.Warn("alert", "raised", "Custom alert: " + a.Text, ("reading", a.Detail));
+            if (_settings.Notify) Notifier.Send(Loc.T("AmpTray alert"), $"{a.Text} ({a.Detail})", Notifier.Urgency.Critical, 5000);
+        }
+        foreach (var a in before.Where(b => _raised.All(r => r.Id != b.Id)))
+            AppLog.Info("alert", "cleared", "Custom alert over: " + a.Text);
+
         if (_testing) return;
 
-        ushort unacknowledged = (ushort)(active & ~_ackMask);
-        if (unacknowledged != 0)
+        if (change.Unacknowledged)
         {
-            string message = Names(active);
+            string message = AlertMessage(active);
             if (!_alerting) StartAlert(message, raise: true);
             else if (message != _alertMessage) { _alertMessage = message; _window?.ShowAlert(message, _settings.FlashWidget); }
         }
@@ -72,6 +103,10 @@ public partial class App
             StopAlert();
         }
     }
+
+    /// <summary>Everything that is alerting: the faults, then the user's own alerts.</summary>
+    private string AlertMessage(ushort faults) =>
+        string.Join(", ", SensorSnapshot.Decode(faults).Select(SensorSnapshot.Describe).Concat(_raised.Select(a => a.Text)));
 
     private void StartAlert(string message, bool raise)
     {
@@ -103,8 +138,8 @@ public partial class App
 
     private void Acknowledge()
     {
-        _ackMask = _last?.FaultStatus ?? 0;
-        if (_alerting) AppLog.Info("fault", "acknowledged", "Fault alert acknowledged");
+        _alerts.Acknowledge();
+        if (_alerting) AppLog.Info("fault", "acknowledged", "Alert acknowledged");
         StopAlert();
     }
 

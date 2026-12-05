@@ -67,6 +67,15 @@
     <Style Selector="Button.PillButton:pointerover /template/ Border#Bd">
         <Setter Property="Opacity" Value="0.8" />
     </Style>
+    <!-- Greyed out as a whole; Fluent would put a grey box behind the text. -->
+    <Style Selector="Button.PillButton:disabled">
+        <Setter Property="Opacity" Value="0.45" />
+        <Setter Property="Cursor" Value="Arrow" />
+    </Style>
+    <Style Selector="Button.PillButton:disabled /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
 
     <!-- Context menu on the dark panel: keep Fluent's menu but in the widget's colours. -->
     <Style Selector="ContextMenu">

@@ -30,6 +30,7 @@ public partial class App
     {
         var s = _settings;
         _shutdown.MaxGap = TimeSpan.FromSeconds(Math.Max(10, s.PollMs * 4 / 1000.0));
+        _customAlerts.MaxGap = _shutdown.MaxGap;
         var rules = ShutdownMonitor.ActiveRuleDescriptions(s.Shutdown).ToList();
         _window?.SetShutdownArmed(s.Shutdown.Enabled, rules.Count == 0 ? Loc.T("(no rules enabled)") : string.Join("\n", rules));
         if (!s.Shutdown.Enabled)
@@ -58,6 +59,7 @@ public partial class App
     private void ResetShutdownTimers(string reason)
     {
         _shutdown.Reset();
+        _customAlerts.Reset(); // time spent asleep counts for an alert no more than for a shutdown
         _pending = Array.Empty<PendingRule>();
         _notifiedPending.Clear();
         _window?.ShowShutdownPending(null, 0);

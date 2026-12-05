@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 
@@ -55,6 +56,9 @@ public sealed class Settings
     public bool BringToFront { get; set; } = true;
     public bool SoundAlarm { get; set; } = true;
     public int AlarmVolume { get; set; } = 60; // percent
+
+    /// <summary>Alerts on readings the user picked (a probe above a temperature, a wire above a current); raised like a fault alert.</summary>
+    public List<AlertRule> CustomAlerts { get; set; } = new();
 
     // Clearing the device's faults: off until the user has accepted the risk and switched it on.
     public bool ClearFaultsRiskAccepted { get; set; }
@@ -116,6 +120,7 @@ public sealed class Settings
         // A hand-edited file can null out nested objects; never let that crash startup.
         s.CustomColors ??= new ThemeColors();
         s.Shutdown ??= new ShutdownSettings();
+        s.CustomAlerts = AlertRule.Normalize(s.CustomAlerts);
         if (string.IsNullOrWhiteSpace(s.LogFolder)) s.LogFolder = DefaultLogFolder;
         s.PollMs = Math.Clamp(s.PollMs, 250, 5000);
         s.GraphWindowSeconds = Math.Clamp(s.GraphWindowSeconds, 30, (int)PowerHistory.MaxAge.TotalSeconds);

@@ -19,29 +19,44 @@ namespace AmpTray;
 public sealed class FaultAlert : IDisposable
 {
     private readonly List<Window> _overlays = new();
+    private readonly List<TextBlock> _banners = new();
     private SoundPlayer? _player;
     private MemoryStream? _wav;
     private int _wavVolume = -1;
 
     public bool IsActive { get; private set; }
 
-    public void Start(string message, bool flashScreen, bool sound, int volumePercent)
+    /// <summary><paramref name="title"/> says what kind of alert it is ("WIREVIEW FAULT"), <paramref name="message"/> what it is about.</summary>
+    public void Start(string title, string message, bool flashScreen, bool sound, int volumePercent)
     {
         Stop();
         IsActive = true;
         if (flashScreen)
         {
             foreach (var screen in Forms.Screen.AllScreens)
-                _overlays.Add(CreateOverlay(screen.Bounds, message));
+            {
+                var banner = new TextBlock { Text = BannerText(title, message) };
+                _banners.Add(banner);
+                _overlays.Add(CreateOverlay(screen.Bounds, banner));
+            }
         }
         if (sound) PlayAlarm(volumePercent);
     }
+
+    /// <summary>Another fault or alert joined or left a running alert: the banners say so, the flash and the alarm go on as they are.</summary>
+    public void SetMessage(string title, string message)
+    {
+        foreach (var banner in _banners) banner.Text = BannerText(title, message);
+    }
+
+    private static string BannerText(string title, string message) => "⚠  " + title + ": " + message;
 
     public void Stop()
     {
         IsActive = false;
         foreach (var w in _overlays) w.Close();
         _overlays.Clear();
+        _banners.Clear();
         _player?.Stop();
     }
 
@@ -53,7 +68,7 @@ public sealed class FaultAlert : IDisposable
     }
 
     // ===== Overlay =====
-    private static Window CreateOverlay(System.Drawing.Rectangle bounds, string message)
+    private static Window CreateOverlay(System.Drawing.Rectangle bounds, TextBlock text)
     {
         var crit = ((SolidColorBrush)Application.Current.Resources["CritBrush"]).Color;
 
@@ -74,15 +89,13 @@ public sealed class FaultAlert : IDisposable
             Padding = new Thickness(28, 10, 28, 12),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Top,
-            Child = new TextBlock
-            {
-                Text = "⚠  " + Loc.T("WIREVIEW FAULT") + ": " + message,
-                Foreground = Brushes.White,
-                FontSize = 22,
-                FontWeight = FontWeights.Bold,
-                FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI"),
-            },
+            Child = text,
         };
+        text.Foreground = Brushes.White;
+        text.FontSize = 22;
+        text.FontWeight = FontWeights.Bold;
+        text.FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI");
+        text.TextTrimming = TextTrimming.CharacterEllipsis; // several alerts at once can be longer than the screen is wide
         var root = new Grid();
         root.Children.Add(frame);
         root.Children.Add(banner);
