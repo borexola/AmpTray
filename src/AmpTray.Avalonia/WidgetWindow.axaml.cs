@@ -35,7 +35,7 @@ public partial class WidgetWindow : Window
     private readonly TextBlock[] _faultNames = new TextBlock[6];
     private readonly TextBlock[] _pinHeaderCells = new TextBlock[PinHeaderKeys.Length];
     private bool _expanded, _topmost = true, _opaqueOnHover = true;
-    private double _baseOpacity = 1, _fullScreenOpacity = 1;
+    private double _baseOpacity = 1;
     private SensorSnapshot? _last;
     private SessionStats? _stats;
     private string _port = "";
@@ -182,16 +182,15 @@ public partial class WidgetWindow : Window
     /// Resting opacity (down to almost invisible) of the floating widget and of the full-screen view,
     /// and whether hovering brings it back to full. A window with a title bar is always solid.
     /// </summary>
-    public void SetOpacity(double widget, double fullScreen, bool opaqueOnHover)
+    public void SetOpacity(double opacity, bool opaqueOnHover)
     {
-        _baseOpacity = widget;
-        _fullScreenOpacity = fullScreen;
+        _baseOpacity = opacity;
         _opaqueOnHover = opaqueOnHover;
         RefreshAlpha();
     }
 
     /// <summary>The opacity of the view that is shown, while the pointer is elsewhere.</summary>
-    private double RestOpacity => !InWindow ? _baseOpacity : CoversScreen ? _fullScreenOpacity : 1;
+    private double RestOpacity => InWindow && !CoversScreen ? 1 : _baseOpacity;
 
     private void RefreshAlpha() => ApplyAlpha(_opaqueOnHover && (InWindow ? _hover : IsPointerOver) ? 1 : RestOpacity);
 

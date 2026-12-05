@@ -31,7 +31,6 @@ public sealed class Settings
     public double WindowWidth { get; set; } = 960;
     public double WindowHeight { get; set; } = 540;
     public bool WindowMaximized { get; set; }
-    public double FullScreenOpacity { get; set; } = 1.0;    // 0.05 .. 1.0; the floating widget has its own (Opacity), a window is always solid
 
     // Panels
     public bool ShowWires { get; set; } = true;
@@ -125,7 +124,6 @@ public sealed class Settings
         s.PollMs = Math.Clamp(s.PollMs, 250, 5000);
         s.GraphWindowSeconds = Math.Clamp(s.GraphWindowSeconds, 30, (int)PowerHistory.MaxAge.TotalSeconds);
         s.Opacity = double.IsFinite(s.Opacity) ? Math.Clamp(s.Opacity, MinOpacity, 1.0) : 1.0;
-        s.FullScreenOpacity = double.IsFinite(s.FullScreenOpacity) ? Math.Clamp(s.FullScreenOpacity, MinOpacity, 1.0) : 1.0;
         s.AlarmVolume = Math.Clamp(s.AlarmVolume, 5, 100);
         s.GpuIndex = Math.Max(0, s.GpuIndex);
         s.LogIntervalSeconds = Math.Max(0, s.LogIntervalSeconds);
