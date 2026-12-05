@@ -85,7 +85,6 @@
   "Cancelling pauses this rule until its condition clears. Apps will be force-closed.": "Annuler suspend cette règle jusqu'à ce que sa condition disparaisse. Les applications seront fermées de force.",
   "Can't write the log right now: {0}": "Impossible d'écrire le journal pour l'instant : {0}",
   "Chip over-temp": "Surchauffe de la puce",
-  "Choose what the compact view shows. The expanded view always shows every panel, and the header with total power is always visible.": "Choisissez ce que la vue compacte affiche. La vue étendue affiche toujours tous les panneaux, et l'en-tête avec la puissance totale est toujours visible.",
   "cleared": "disparu",
   "Clicks pass through the widget. Unlock from the tray menu.": "Les clics traversent le widget. Déverrouillez depuis le menu de la zone de notification.",
   "Close": "Fermer",
@@ -354,5 +353,12 @@
   "Highest wire current": "Courant de fil le plus élevé",
   "Wire spread": "Écart entre fils",
   "Lowest wire voltage": "Tension de fil la plus basse",
-  "GPU power": "Puissance du GPU"
+  "GPU power": "Puissance du GPU",
+  "Choose what the compact view shows. The expanded view shows every panel unless you choose otherwise below, and the header with total power is always visible.": "Choisissez ce que la vue compacte affiche. La vue étendue affiche tous les panneaux, sauf si vous en décidez autrement ci-dessous, et l'en-tête avec la puissance totale est toujours visible.",
+  "Use these choices in the expanded view too": "Appliquer ces choix aussi à la vue étendue",
+  "In a window or on a full screen. Fewer panels leave more room, so the rest is drawn larger.": "Dans une fenêtre ou en plein écran. Moins de panneaux laissent plus de place, le reste est donc affiché plus grand.",
+  "Text size": "Taille du texte",
+  "Makes the floating widget larger or smaller, with everything on it.": "Agrandit ou réduit le widget flottant, avec tout ce qu'il contient.",
+  "Text size in a window or full screen": "Taille du texte en fenêtre ou en plein écran",
+  "There the panels are scaled to fill the space. Larger text takes room from the bars and the gaps, and changes nothing where the height of the screen is the limit: show fewer panels to make more room.": "Les panneaux y sont mis à l'échelle pour remplir l'espace. Un texte plus grand prend de la place aux barres et aux espaces, et ne change rien là où la hauteur de l'écran est la limite : affichez moins de panneaux pour gagner de la place."
 }

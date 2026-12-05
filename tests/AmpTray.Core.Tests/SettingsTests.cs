@@ -137,6 +137,29 @@ public class SettingsFileTests : IDisposable
     }
 
     [Fact]
+    public void Text_sizes_start_at_100_percent_and_stay_in_range()
+    {
+        var fresh = new Settings();
+        Assert.Equal((1.0, 1.0, false), (fresh.TextScale, fresh.WindowTextScale, fresh.ExpandedUsesPanelChoices));
+        var s = Settings.Normalize(new Settings { TextScale = 9, WindowTextScale = 0.01 });
+        Assert.Equal((Settings.MaxTextScale, Settings.MinTextScale), (s.TextScale, s.WindowTextScale));
+        s = Settings.Normalize(new Settings { TextScale = double.NaN, WindowTextScale = double.PositiveInfinity });
+        Assert.Equal((1.0, 1.0), (s.TextScale, s.WindowTextScale));
+    }
+
+    [Theory]
+    [InlineData(false, false, Ui.ViewModes.Widget, true)]      // compact: always the chosen panels
+    [InlineData(false, true, Ui.ViewModes.FullScreen, true)]
+    [InlineData(true, false, Ui.ViewModes.FullScreen, false)]  // expanded: everything, as before
+    [InlineData(true, true, Ui.ViewModes.Widget, false)]       // the floating widget is left as it was
+    [InlineData(true, true, Ui.ViewModes.Window, true)]
+    [InlineData(true, true, Ui.ViewModes.FullScreen, true)]
+    public void Panel_choices_reach_the_expanded_view_only_in_a_window_and_only_when_asked(bool expanded, bool asked, string view, bool apply)
+    {
+        Assert.Equal(apply, new Settings { Expanded = expanded, ExpandedUsesPanelChoices = asked, View = view }.PanelChoicesApply());
+    }
+
+    [Fact]
     public void Custom_alerts_are_saved_and_a_hand_edited_list_is_cleaned_on_load()
     {
         Assert.Empty(new Settings().CustomAlerts);

@@ -371,7 +371,8 @@ public partial class WidgetWindow
         FlashLayer.CornerRadius = default;
         Body.Margin = default;
         Body.Flex = GraphSection;
-        Body.ColumnWidth = _expanded ? ColumnFlow.ExpandedColumn : ColumnFlow.CompactColumn;
+        Body.ColumnWidth = ColumnFlow.Column(_expanded, _windowTextScale);
+        SetBodyZoom(1);
         Body.Fill = true;
         foreach (var s in Sections) s.Children[0].Visibility = Visibility.Collapsed; // the layout draws its own lines between panels
         SetHover(false);
@@ -393,7 +394,8 @@ public partial class WidgetWindow
         Body.Fill = false;
         Body.Shift = default;
         Body.Margin = new Thickness(14, 12, 14, 12);
-        Panel.Width = _expanded ? ExpandedWidth : CompactWidth;
+        SetBodyZoom(_textScale);
+        Panel.Width = ColumnFlow.WidgetWidth(_expanded, _textScale);
         Panel.CornerRadius = new CornerRadius(12);
         Panel.BorderThickness = new Thickness(1);
         FlashLayer.CornerRadius = new CornerRadius(12);

@@ -483,9 +483,10 @@ public partial class App : System.Windows.Application, ISettingsHost
         _window.SetClickThrough(s.ClickThrough);
         ApplyOpacity();
         _window.SetScreenCare(s.PixelShift, s.DimWhenIdle);
-        // Panel choices apply to the compact view; expanded always shows everything.
-        if (s.Expanded) _window.SetPanels(true, true, true, true, true);
-        else _window.SetPanels(s.ShowWires, s.ShowTemps, s.ShowGraph, s.ShowFaults, s.ShowGpu);
+        ApplyTextSize();
+        // Panel choices apply to the compact view; expanded shows everything, unless the user asked otherwise for a window.
+        if (s.PanelChoicesApply()) _window.SetPanels(s.ShowWires, s.ShowTemps, s.ShowGraph, s.ShowFaults, s.ShowGpu);
+        else _window.SetPanels(true, true, true, true, true);
         _window.SetTopBar(s.ShowGpuTemp, s.ShowFps);
         _window.SetGraph(_history, s.GraphWindowSeconds, s.PollMs);
         _window.SetGpuGraph(_gpuHistory);
@@ -540,6 +541,13 @@ public partial class App : System.Windows.Application, ISettingsHost
 
     /// <summary>Live preview while the opacity slider is being dragged; the value is saved by ApplySettings afterwards.</summary>
     public void PreviewOpacity() => ApplyOpacity();
+
+    /// <summary>Live preview while a text size slider is being dragged.</summary>
+    public void PreviewTextSize() => ApplyTextSize();
+
+    private void ApplyTextSize() =>
+        _window?.SetTextScale(Math.Clamp(_settings.TextScale, Settings.MinTextScale, Settings.MaxTextScale),
+            Math.Clamp(_settings.WindowTextScale, Settings.MinTextScale, Settings.MaxTextScale));
 
     private void ApplyOpacity() =>
         _window?.SetOpacity(Math.Clamp(_settings.Opacity, Settings.MinOpacity, 1.0), Math.Clamp(_settings.FullScreenOpacity, Settings.MinOpacity, 1.0), _settings.OpaqueOnHover);
@@ -1017,7 +1025,8 @@ public partial class App : System.Windows.Application, ISettingsHost
     {
         if (_window == null) return;
         var work = SystemParameters.WorkArea;
-        const double approxWidth = 312; // SizeToContent sets the real size once shown
+        // SizeToContent sets the real size once shown; this is the compact widget at its text size, and a margin.
+        double approxWidth = Ui.ColumnFlow.WidgetWidth(false, _settings.TextScale) + 20;
         double left = _settings.Left ?? work.Right - approxWidth - 12;
         double top = _settings.Top ?? work.Top + 12;
 

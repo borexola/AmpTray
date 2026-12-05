@@ -26,12 +26,14 @@ public sealed class FlowPanel : Panel
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
     public static readonly DependencyProperty ShiftProperty = DependencyProperty.Register(nameof(Shift), typeof(Vector), typeof(FlowPanel),
         new FrameworkPropertyMetadata(default(Vector), FrameworkPropertyMetadataOptions.AffectsArrange));
+    public static readonly DependencyProperty ZoomProperty = DependencyProperty.Register(nameof(Zoom), typeof(double), typeof(FlowPanel),
+        new FrameworkPropertyMetadata(1.0, FrameworkPropertyMetadataOptions.AffectsMeasure));
 
     private readonly List<UIElement> _shown = new();
     private readonly List<double> _heights = new();
     private List<Rect> _lines = new();
     private ColumnFlow.Fit _fit = new(0, 1);
-    private ScaleTransform? _scale;
+    private ScaleTransform? _scale, _zoom;
 
     /// <summary>Off: a plain stack. On: columns, scaled to fill the panel.</summary>
     public bool Fill
@@ -61,6 +63,23 @@ public sealed class FlowPanel : Panel
         set => SetValue(ShiftProperty, value);
     }
 
+    /// <summary>
+    /// While stacking (the floating widget): draws the panels this much larger or smaller. They are
+    /// laid out at their own size in a width divided by the zoom, so the result is that width again.
+    /// Not used in the columns, where everything is scaled to fit anyway.
+    /// </summary>
+    public double Zoom
+    {
+        get => (double)GetValue(ZoomProperty);
+        set => SetValue(ZoomProperty, value);
+    }
+
+    private double StackZoom => Zoom > 0 && !double.IsInfinity(Zoom) ? Zoom : 1;
+
+    /// <summary>Height a panel takes in the stack; whole pixels when zoomed, so the next panel starts on one.</summary>
+    private static double StackHeight(UIElement child, double zoom) =>
+        zoom == 1 ? child.DesiredSize.Height : Math.Round(child.DesiredSize.Height * zoom);
+
     /// <summary>The panel that takes the room its column has left (the power graph).</summary>
     public UIElement? Flex { get; set; }
 
@@ -71,12 +90,12 @@ public sealed class FlowPanel : Panel
     {
         if (!Fill)
         {
-            double width = 0, height = 0;
+            double width = 0, height = 0, zoom = StackZoom;
             foreach (UIElement child in InternalChildren)
             {
-                child.Measure(new Size(availableSize.Width, double.PositiveInfinity));
-                width = Math.Max(width, child.DesiredSize.Width);
-                height += child.DesiredSize.Height;
+                child.Measure(new Size(availableSize.Width / zoom, double.PositiveInfinity));
+                width = Math.Max(width, child.DesiredSize.Width * zoom);
+                height += StackHeight(child, zoom);
             }
             return new Size(width, height);
         }
@@ -104,16 +123,27 @@ public sealed class FlowPanel : Panel
         {
             if (_fit.Columns != 0)
             {
-                // Back from the columns: the panels are their own size again.
-                foreach (UIElement child in InternalChildren) child.RenderTransform = Transform.Identity;
+                // Back from the columns.
                 _fit = new ColumnFlow.Fit(0, 1);
                 ClipToBounds = false;
+            }
+            double zoom = StackZoom;
+            if (zoom == 1)
+            {
+                _zoom = null; // the panels are their own size
+            }
+            else if (_zoom == null || Math.Abs(_zoom.ScaleX - zoom) > 1e-6)
+            {
+                _zoom = new ScaleTransform(zoom, zoom);
+                _zoom.Freeze();
             }
             double top = 0;
             foreach (UIElement child in InternalChildren)
             {
-                child.Arrange(new Rect(0, top, finalSize.Width, child.DesiredSize.Height));
-                top += child.DesiredSize.Height;
+                Transform wanted = _zoom ?? Transform.Identity;
+                if (!ReferenceEquals(child.RenderTransform, wanted)) child.RenderTransform = wanted;
+                child.Arrange(new Rect(0, top, finalSize.Width / zoom, child.DesiredSize.Height));
+                top += StackHeight(child, zoom);
             }
             SetLines(lines);
             return finalSize;
