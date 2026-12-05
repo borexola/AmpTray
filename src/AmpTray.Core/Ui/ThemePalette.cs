@@ -17,7 +17,7 @@ public static class ThemePalette
     /// <summary>Every brush key <see cref="Derive"/> produces, in the order the WPF resources list them.</summary>
     public static readonly string[] Keys =
     {
-        "PanelBrush", "PanelSolidBrush", "PanelFadeBrush", "PanelBorderBrush", "DividerBrush", "TrackBrush", "HoverBrush",
+        "PanelBrush", "PanelSolidBrush", "PanelFadeBrush", "PanelBorderBrush", "DividerBrush", "TrackBrush", "HoverBrush", "ButtonBrush",
         "TextPrimary", "TextSecondary", "TextMuted", "IdleBrush", "OkBrush", "WarnBrush", "CritBrush", "GraphBrush",
     };
 
@@ -50,6 +50,7 @@ public static class ThemePalette
             ["DividerBrush"] = Argb(fg, 0x14),
             ["TrackBrush"] = Argb(fg, (byte)(0x1F + 0x30 * thin)),
             ["HoverBrush"] = Argb(fg, 0x14),
+            ["ButtonBrush"] = Argb(fg, 0x2E),
             ["TextPrimary"] = Argb(fg, 0xFF),
             ["TextSecondary"] = Argb(Lerp(bg, fg, 0.62 + 0.33 * thin), 0xFF),
             ["TextMuted"] = Argb(Lerp(bg, fg, 0.38 + 0.47 * thin), 0xFF),

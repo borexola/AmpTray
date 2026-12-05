@@ -336,8 +336,6 @@
   "Where it is": "Tam, gdzie jest",
   "A window or a full screen starts the way it was left.": "Okno lub pełny ekran uruchamia się w takim stanie, w jakim je zostawiono.",
   "Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown.": "Okno to zwykłe okno: zmieniaj jego rozmiar, maksymalizuj je lub przyciągaj do boku ekranu, a panele przestawią się i przeskalują, aby się zmieścić. Pełny ekran wypełnia jeden ekran, na przykład panel czujników lub dodatkowy monitor. F11 włącza i wyłącza pełny ekran, a Esc go zamyka. Panele i Układ określają, co jest wyświetlane.",
-  "Full screen opacity": "Przezroczystość na pełnym ekranie",
-  "Below 100 % the desktop behind a full-screen panel shows through. A window with a title bar is always solid.": "Poniżej 100 % przez panel na pełnym ekranie widać znajdujący się za nim pulpit. Okno z paskiem tytułu jest zawsze nieprzezroczyste.",
   "Lock (click-through) applies to the floating widget only.": "Zablokuj (kliknięcia przechodzą) dotyczy tylko pływającego widżetu.",
   "Custom alerts": "Własne alarmy",
   "Your own limits. An alert starts when a reading stays at or beyond its limit, and flashes, sounds and notifies like a fault.": "Twoje własne limity. Alarm uruchamia się, gdy odczyt utrzymuje się na limicie lub poza nim, i miga, dźwięczy oraz powiadamia tak jak usterka.",
@@ -360,5 +358,8 @@
   "Text size": "Rozmiar tekstu",
   "Makes the floating widget larger or smaller, with everything on it.": "Powiększa lub pomniejsza pływający widżet wraz ze wszystkim, co na nim jest.",
   "Text size in a window or full screen": "Rozmiar tekstu w oknie lub na pełnym ekranie",
-  "There the panels are scaled to fill the space. Larger text takes room from the bars and the gaps, and changes nothing where the height of the screen is the limit: show fewer panels to make more room.": "Panele są tam skalowane tak, aby wypełnić miejsce. Większy tekst zabiera miejsce paskom i odstępom, a nie zmienia nic tam, gdzie ogranicza wysokość ekranu: pokaż mniej paneli, aby zyskać miejsce."
+  "Applies to the floating widget and to full screen, where the desktop shows through behind the panels. A window with a title bar is always solid.": "Dotyczy pływającego widżetu i pełnego ekranu, gdzie pulpit jest widoczny za panelami. Okno z paskiem tytułu jest zawsze nieprzezroczyste.",
+  "There the panels are scaled to fill the space, and 100 % is the largest at which they fit as designed. Smaller draws everything smaller. Larger takes room from the bars and the gaps where the width of the screen is the limit; where the height is, show fewer panels instead.": "Panele są tam skalowane tak, aby wypełnić miejsce, a 100 % to największy rozmiar, przy którym mieszczą się zgodnie z projektem. Mniejszy rozmiar zmniejsza wszystko. Większy zabiera miejsce paskom i odstępom tam, gdzie ogranicza szerokość ekranu; tam, gdzie ogranicza wysokość, pokaż zamiast tego mniej paneli.",
+  "As large as fits here with the panels shown: {0} %. For larger text, show fewer panels (Panels page).": "Największy rozmiar, jaki mieści się tu przy pokazanych panelach: {0} %. Aby powiększyć tekst, pokaż mniej paneli (strona Panele).",
+  "As large as the panels allow here: {0} %.": "Największy rozmiar, na jaki pozwalają tu panele: {0} %."
 }

@@ -28,11 +28,16 @@ public sealed class FlowPanel : Panel
         new FrameworkPropertyMetadata(default(Vector), FrameworkPropertyMetadataOptions.AffectsArrange));
     public static readonly DependencyProperty ZoomProperty = DependencyProperty.Register(nameof(Zoom), typeof(double), typeof(FlowPanel),
         new FrameworkPropertyMetadata(1.0, FrameworkPropertyMetadataOptions.AffectsMeasure));
+    public static readonly DependencyProperty NarrowColumnWidthProperty = DependencyProperty.Register(nameof(NarrowColumnWidth), typeof(double), typeof(FlowPanel),
+        new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsMeasure));
 
     private readonly List<UIElement> _shown = new();
     private readonly List<double> _heights = new();
     private List<Rect> _lines = new();
     private ColumnFlow.Fit _fit = new(0, 1);
+    private Size _measuredFor;
+    private double _measuredColumn, _measuredNarrowest, _reference;
+    private bool _measuredFit;
     private ScaleTransform? _scale, _zoom;
 
     /// <summary>Off: a plain stack. On: columns, scaled to fill the panel.</summary>
@@ -66,7 +71,9 @@ public sealed class FlowPanel : Panel
     /// <summary>
     /// While stacking (the floating widget): draws the panels this much larger or smaller. They are
     /// laid out at their own size in a width divided by the zoom, so the result is that width again.
-    /// Not used in the columns, where everything is scaled to fit anyway.
+    /// In the columns, where everything is scaled to fit: below 1, everything is drawn that much
+    /// smaller than the largest that fits, and the room that leaves goes to the bars, the graph and
+    /// the gaps. Larger than fits there is <see cref="NarrowColumnWidth"/>.
     /// </summary>
     public double Zoom
     {
@@ -75,6 +82,34 @@ public sealed class FlowPanel : Panel
     }
 
     private double StackZoom => Zoom > 0 && !double.IsInfinity(Zoom) ? Zoom : 1;
+
+    /// <summary>
+    /// In the columns, for larger text: the narrowest a column may be, when that is less than
+    /// <see cref="ColumnWidth"/> (0: no narrower than designed). Everything is scaled to fill the
+    /// window, so narrower columns are larger text, at the cost of the bars and the air; the panels
+    /// are then measured at the width they really get. Where the height of the window is the limit
+    /// the columns stay wider, and the text is as large as it was.
+    /// </summary>
+    public double NarrowColumnWidth
+    {
+        get => (double)GetValue(NarrowColumnWidthProperty);
+        set => SetValue(NarrowColumnWidthProperty, value);
+    }
+
+    private double Narrowest => NarrowColumnWidth > 0 && NarrowColumnWidth < ColumnWidth - 0.5 ? NarrowColumnWidth : 0;
+
+    /// <summary>
+    /// How large the last layout in columns drew everything, against the largest that fits with
+    /// columns as designed: 1 as designed, below 1 with <see cref="Zoom"/>, above 1 as far as
+    /// <see cref="NarrowColumnWidth"/> got.
+    /// </summary>
+    public double TextGain { get; private set; } = 1;
+
+    /// <summary>
+    /// True when the last layout was asked for narrower columns and could not make them as narrow
+    /// as that, because the height of the window was the limit.
+    /// </summary>
+    public bool HeightLimited { get; private set; }
 
     /// <summary>Height a panel takes in the stack; whole pixels when zoomed, so the next panel starts on one.</summary>
     private static double StackHeight(UIElement child, double zoom) =>
@@ -102,18 +137,48 @@ public sealed class FlowPanel : Panel
 
         _shown.Clear();
         _heights.Clear();
-        var constraint = new Size(ColumnWidth, double.PositiveInfinity);
+        _measuredFit = false;
         foreach (UIElement child in InternalChildren)
-        {
-            if (child.Visibility != Visibility.Visible) continue;
-            child.Measure(constraint);
-            _shown.Add(child);
-            _heights.Add(child.DesiredSize.Height);
-        }
+            if (child.Visibility == Visibility.Visible) _shown.Add(child);
+        if (Narrowest > 0 && _shown.Count > 0 && !double.IsInfinity(availableSize.Width) && !double.IsInfinity(availableSize.Height) && availableSize.Width > 0 && availableSize.Height > 0)
+            MeasureFit(availableSize, Narrowest);
+        else
+            _heights.AddRange(HeightsAt(ColumnWidth));
         // Fills what it is given; in a window that is always a real size.
         double w = double.IsInfinity(availableSize.Width) ? ColumnWidth + 2 * ColumnFlow.PadX : availableSize.Width;
         double h = double.IsInfinity(availableSize.Height) ? ColumnFlow.Tallest(_heights, new[] { 0 }) + 2 * ColumnFlow.PadY : availableSize.Height;
         return new Size(w, h);
+    }
+
+    /// <summary>Measures the panels that are shown at a column width.</summary>
+    private double[] HeightsAt(double column)
+    {
+        var constraint = new Size(column, double.PositiveInfinity);
+        var heights = new double[_shown.Count];
+        for (int i = 0; i < heights.Length; i++)
+        {
+            _shown[i].Measure(constraint);
+            heights[i] = _shown[i].DesiredSize.Height;
+        }
+        return heights;
+    }
+
+    /// <summary>
+    /// The layout for <see cref="NarrowColumnWidth"/>: tries column widths until the largest scale
+    /// that fits is found, and leaves the panels measured at the width they will be arranged at.
+    /// </summary>
+    private void MeasureFit(Size size, double narrowest)
+    {
+        // What fits with columns as designed is the measure of "larger", and the least it may be.
+        var designed = ColumnFlow.Best(size.Width, size.Height, HeightsAt(ColumnWidth), ColumnWidth, _fit.Columns);
+        var narrow = ColumnFlow.BestMeasured(size.Width, size.Height, narrowest, HeightsAt, _fit.Columns);
+        _reference = designed.Scale;
+        _measuredNarrowest = narrow.Scale >= designed.Scale ? narrowest : ColumnWidth;
+        _fit = narrow.Scale >= designed.Scale ? narrow : designed;
+        _measuredColumn = ColumnFlow.ColumnAt(size.Width, _fit.Scale, _fit.Columns, _measuredNarrowest);
+        _heights.AddRange(HeightsAt(_measuredColumn));
+        _measuredFor = size;
+        _measuredFit = true;
     }
 
     protected override Size ArrangeOverride(Size finalSize)
@@ -125,6 +190,8 @@ public sealed class FlowPanel : Panel
             {
                 // Back from the columns.
                 _fit = new ColumnFlow.Fit(0, 1);
+                HeightLimited = false;
+                TextGain = 1;
                 ClipToBounds = false;
             }
             double zoom = StackZoom;
@@ -154,7 +221,17 @@ public sealed class FlowPanel : Panel
             SetLines(lines);
             return finalSize;
         }
-        _fit = ColumnFlow.Best(finalSize.Width, finalSize.Height, _heights, ColumnWidth, _fit.Columns);
+        // Larger text: the layout was found while measuring, for this very size.
+        bool measured = _measuredFit && Math.Abs(_measuredFor.Width - finalSize.Width) < 0.5 && Math.Abs(_measuredFor.Height - finalSize.Height) < 0.5;
+        if (!measured)
+        {
+            _fit = ColumnFlow.Best(finalSize.Width, finalSize.Height, _heights, ColumnWidth, _fit.Columns);
+            // Smaller than fits: the same layout, with more room in it.
+            double smaller = Math.Min(1, StackZoom);
+            if (smaller < 1) _fit = _fit with { Scale = Math.Max(ColumnFlow.MinScale, _fit.Scale * smaller) };
+            TextGain = smaller;
+            HeightLimited = false;
+        }
         double s = _fit.Scale;
         int columns = _fit.Columns;
         if (_scale == null || Math.Abs(_scale.ScaleX - s) > 1e-6)
@@ -166,7 +243,12 @@ public sealed class FlowPanel : Panel
 
         // The window in the panels' own units. Columns share the width that is left over.
         double innerW = finalSize.Width / s - 2 * ColumnFlow.PadX, innerH = finalSize.Height / s - 2 * ColumnFlow.PadY;
-        double column = Math.Max(ColumnWidth, (innerW - (columns - 1) * ColumnFlow.ColumnGap) / columns);
+        double column = measured ? _measuredColumn : Math.Max(ColumnWidth, (innerW - (columns - 1) * ColumnFlow.ColumnGap) / columns);
+        if (measured)
+        {
+            TextGain = _reference > 0 ? _fit.Scale / _reference : 1;
+            HeightLimited = column > Narrowest + 0.5;
+        }
         int[] starts = ColumnFlow.Split(_heights, columns);
         // The graph grows to about three quarters of its width before the other panels move apart.
         var slots = ColumnFlow.Place(_heights, starts, innerH, Flex == null ? -1 : _shown.IndexOf(Flex), flexUpTo: 0.75 * column);

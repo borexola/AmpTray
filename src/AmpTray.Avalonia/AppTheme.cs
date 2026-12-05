@@ -103,6 +103,7 @@ public static class AppTheme
         yield return ("DividerBrush", WithAlpha(fg, 0x14).ToUInt32());
         yield return ("TrackBrush", WithAlpha(fg, (byte)(0x1F + 0x30 * thin)).ToUInt32());
         yield return ("HoverBrush", WithAlpha(fg, 0x14).ToUInt32());
+        yield return ("ButtonBrush", WithAlpha(fg, 0x2E).ToUInt32());
         yield return ("TextPrimary", fg.ToUInt32());
         yield return ("TextSecondary", Lerp(bg, fg, 0.62 + 0.33 * thin).ToUInt32());
         yield return ("TextMuted", Lerp(bg, fg, 0.38 + 0.47 * thin).ToUInt32());

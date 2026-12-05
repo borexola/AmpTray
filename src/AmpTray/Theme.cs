@@ -43,6 +43,7 @@ public static class Theme
         Set(res, "DividerBrush", WithAlpha(fg, 0x14));
         Set(res, "TrackBrush", WithAlpha(fg, (byte)(0x1F + 0x30 * thin)));
         Set(res, "HoverBrush", WithAlpha(fg, 0x14));
+        Set(res, "ButtonBrush", WithAlpha(fg, 0x2E));
         Set(res, "TextPrimary", fg);
         Set(res, "TextSecondary", Lerp(bg, fg, 0.62 + 0.33 * thin));
         Set(res, "TextMuted", Lerp(bg, fg, 0.38 + 0.47 * thin));

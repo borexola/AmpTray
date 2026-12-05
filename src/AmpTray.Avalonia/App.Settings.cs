@@ -29,12 +29,14 @@ public partial class App : ISettingsHost
     /// <summary>Live preview while a text size slider is being dragged.</summary>
     public void PreviewTextSize() => ApplyTextSize();
 
+    public (double Gain, bool FewerPanelsHelp)? WindowTextSize => _window?.WindowTextSize;
+
     private void ApplyTextSize() =>
         _window?.SetTextScale(Math.Clamp(_settings.TextScale, Settings.MinTextScale, Settings.MaxTextScale),
             Math.Clamp(_settings.WindowTextScale, Settings.MinTextScale, Settings.MaxTextScale));
 
     private void ApplyOpacity() =>
-        _window?.SetOpacity(Math.Clamp(_settings.Opacity, Settings.MinOpacity, 1.0), Math.Clamp(_settings.FullScreenOpacity, Settings.MinOpacity, 1.0), _settings.OpaqueOnHover);
+        _window?.SetOpacity(Math.Clamp(_settings.Opacity, Settings.MinOpacity, 1.0), _settings.OpaqueOnHover);
 
     /// <summary>Turns the systemd service on or off through pkexec (password prompt).</summary>
     public bool SetServiceInstalled(bool on)

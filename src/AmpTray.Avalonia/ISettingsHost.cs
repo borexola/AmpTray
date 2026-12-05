@@ -10,6 +10,8 @@ public interface ISettingsHost
     void TestShutdown();
     void PreviewOpacity();
     void PreviewTextSize();
+    /// <summary>What the text size of a window or full screen came to in the last layout; null in the floating widget.</summary>
+    (double Gain, bool FewerPanelsHelp)? WindowTextSize { get; }
     bool ServiceInstalled { get; }
     bool ServiceRunning { get; }
     /// <summary>Enables and starts, or stops and disables, the amptray-monitor service (asks for the password through pkexec).</summary>

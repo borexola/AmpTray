@@ -336,8 +336,6 @@
   "Where it is": "Hvor den er",
   "A window or a full screen starts the way it was left.": "Et vindue eller en fuld skærm starter, som det blev efterladt.",
   "Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown.": "Vindue er et almindeligt vindue: tilpas størrelsen, maksimer det eller fastgør det til en side af skærmen, så omarrangeres og skaleres panelerne, så de passer. Fuld skærm fylder én skærm, til et sensorpanel eller en ekstra skærm. F11 slår fuld skærm til og fra, og Esc forlader den. Paneler og Layout bestemmer, hvad der vises.",
-  "Full screen opacity": "Gennemsigtighed i fuld skærm",
-  "Below 100 % the desktop behind a full-screen panel shows through. A window with a title bar is always solid.": "Under 100 % kan skrivebordet bag et panel i fuld skærm ses igennem. Et vindue med titellinje er altid uigennemsigtigt.",
   "Lock (click-through) applies to the floating widget only.": "Lås (klik går igennem) gælder kun for den flydende widget.",
   "Custom alerts": "Egne alarmer",
   "Your own limits. An alert starts when a reading stays at or beyond its limit, and flashes, sounds and notifies like a fault.": "Dine egne grænser. En alarm starter, når en måling bliver på eller ud over sin grænse, og blinker, lyder og giver besked som en fejl.",
@@ -360,5 +358,8 @@
   "Text size": "Tekststørrelse",
   "Makes the floating widget larger or smaller, with everything on it.": "Gør den flydende widget større eller mindre, med alt hvad der er på den.",
   "Text size in a window or full screen": "Tekststørrelse i et vindue eller i fuld skærm",
-  "There the panels are scaled to fill the space. Larger text takes room from the bars and the gaps, and changes nothing where the height of the screen is the limit: show fewer panels to make more room.": "Der skaleres panelerne, så de fylder pladsen. Større tekst tager plads fra bjælkerne og mellemrummene og ændrer intet, hvor skærmens højde er grænsen: vis færre paneler for at få mere plads."
+  "Applies to the floating widget and to full screen, where the desktop shows through behind the panels. A window with a title bar is always solid.": "Gælder for den flydende widget og for fuld skærm, hvor skrivebordet kan ses bag panelerne. Et vindue med titellinje er altid uigennemsigtigt.",
+  "There the panels are scaled to fill the space, and 100 % is the largest at which they fit as designed. Smaller draws everything smaller. Larger takes room from the bars and the gaps where the width of the screen is the limit; where the height is, show fewer panels instead.": "Der skaleres panelerne, så de fylder pladsen, og 100 % er den største størrelse, hvor de passer som designet. Mindre tegner alt mindre. Større tager plads fra bjælkerne og mellemrummene, hvor skærmens bredde er grænsen; hvor højden er grænsen, skal du i stedet vise færre paneler.",
+  "As large as fits here with the panels shown: {0} %. For larger text, show fewer panels (Panels page).": "Så stor som der er plads til her med de viste paneler: {0} %. Vis færre paneler (siden Paneler) for større tekst.",
+  "As large as the panels allow here: {0} %.": "Så stor som panelerne tillader her: {0} %."
 }

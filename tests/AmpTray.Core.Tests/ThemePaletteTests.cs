@@ -21,6 +21,7 @@ public class ThemePaletteTests
         Assert.Equal("#14F2F4F7", Hex(p["DividerBrush"]));
         Assert.Equal("#1FF2F4F7", Hex(p["TrackBrush"]));
         Assert.Equal("#14F2F4F7", Hex(p["HoverBrush"]));
+        Assert.Equal("#2EF2F4F7", Hex(p["ButtonBrush"]));
         Assert.Equal("#FFF2F4F7", Hex(p["TextPrimary"]));
         // Blends from the background towards the text: 62 % and 38 % of the way.
         Assert.Equal("#FF9D9FA3", Hex(p["TextSecondary"]));

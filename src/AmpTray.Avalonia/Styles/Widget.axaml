@@ -15,12 +15,13 @@
         <Setter Property="Background" Value="{DynamicResource DividerBrush}" />
     </Style>
 
-    <!-- Small square icon button (header) -->
+    <!-- Small square icon button (header). The buttons sit together on one backing (HeaderButtons), which is what
+         makes them findable at a glance; the icons are in the text colour at full strength. -->
     <Style Selector="Button.IconButton">
         <Setter Property="Width" Value="24" />
         <Setter Property="Height" Value="24" />
         <Setter Property="Padding" Value="0" />
-        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Focusable" Value="False" />
@@ -34,14 +35,11 @@
         </Setter>
     </Style>
     <Style Selector="Button.IconButton:pointerover /template/ Border#Bd">
-        <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
-    </Style>
-    <Style Selector="Button.IconButton:pointerover">
-        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+        <Setter Property="Background" Value="{DynamicResource ButtonBrush}" />
     </Style>
     <Style Selector="Button.IconButton PathIcon">
-        <Setter Property="Width" Value="12" />
-        <Setter Property="Height" Value="12" />
+        <Setter Property="Width" Value="14" />
+        <Setter Property="Height" Value="14" />
         <Setter Property="Foreground" Value="{Binding $parent[Button].Foreground}" />
     </Style>
 
