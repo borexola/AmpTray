@@ -16,6 +16,12 @@ public static class ViewModes
     /// <summary>Path data (12 × 12) of the full-screen button: four corners pointing out, and pointing in.</summary>
     public const string EnterFullScreenIcon = "M1,5 V1 H5 V2.2 H2.2 V5 Z M11,5 V1 H7 V2.2 H9.8 V5 Z M1,7 V11 H5 V9.8 H2.2 V7 Z M11,7 V11 H7 V9.8 H9.8 V7 Z";
     public const string LeaveFullScreenIcon = "M5,1 V5 H1 V3.8 H3.8 V1 Z M7,1 V5 H11 V3.8 H8.2 V1 Z M5,11 V7 H1 V8.2 H3.8 V11 Z M7,11 V7 H11 V8.2 H8.2 V11 Z";
+
+    /// <summary>The other header buttons, on the same 12 × 12 grid and with the same weight of line, so that the three
+    /// read as one set at any size: two arrows pointing apart (expanded view), pointing together (compact view), and a gear.</summary>
+    public const string ExpandIcon = "M6.5,1 H11 V5.5 H9.7 V3.22 L7.2,5.72 L6.28,4.8 L8.78,2.3 H6.5 Z M5.5,11 H1 V6.5 H2.3 V8.78 L4.8,6.28 L5.72,7.2 L3.22,9.7 H5.5 Z";
+    public const string CollapseIcon = "M6.9,5.1 V1.4 H8.2 V2.88 L10.08,1 L11,1.92 L9.12,3.8 H10.6 V5.1 Z M5.1,6.9 V10.6 H3.8 V9.12 L1.92,11 L1,10.08 L2.88,8.2 H1.4 V6.9 Z";
+    public const string SettingsIcon = "M5.09,2.35 L5.26,1.05 L6.74,1.05 L6.91,2.35 L7.94,2.78 L8.97,1.98 L10.02,3.03 L9.22,4.06 L9.65,5.09 L10.95,5.26 L10.95,6.74 L9.65,6.91 L9.22,7.94 L10.02,8.97 L8.97,10.02 L7.94,9.22 L6.91,9.65 L6.74,10.95 L5.26,10.95 L5.09,9.65 L4.06,9.22 L3.03,10.02 L1.98,8.97 L2.78,7.94 L2.35,6.91 L1.05,6.74 L1.05,5.26 L2.35,5.09 L2.78,4.06 L1.98,3.03 L3.03,1.98 L4.06,2.78 Z M7.7,6 A1.7,1.7 0 1 0 4.3,6 A1.7,1.7 0 1 0 7.7,6 Z";
 }
 
 /// <summary>

@@ -45,7 +45,8 @@
 
                     <!-- Header -->
                     <Grid ColumnDefinitions="*,Auto,Auto" RowDefinitions="Auto,Auto">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <!-- Cut off where the buttons begin when there is no room for both (a narrow column) -->
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" ClipToBounds="True">
                             <Ellipse Name="StatusDot" Width="8" Height="8" Margin="0,1,8,0" Fill="{DynamicResource IdleBrush}" />
                             <TextBlock Text="WIREVIEW PRO II" FontSize="11" FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" />
@@ -60,14 +61,20 @@
                             </Border>
                         </StackPanel>
 
-                        <StackPanel Name="HeaderButtons" Grid.Column="1" Orientation="Horizontal" IsVisible="False"
-                                    VerticalAlignment="Top" Margin="0,0,6,0">
-                            <Button Name="ExpandButton" Classes="IconButton" Content="⤢" FontSize="13" />
-                            <Button Name="FullScreenButton" Classes="IconButton">
-                                <PathIcon Name="FullScreenIcon" />
-                            </Button>
-                            <Button Name="SettingsButton" Classes="IconButton" Content="⚙" FontSize="13" />
-                        </StackPanel>
+                        <Border Name="HeaderButtons" Grid.Column="1" IsVisible="False" VerticalAlignment="Top" Margin="4,0,6,0"
+                                CornerRadius="6" Background="{DynamicResource ButtonBrush}">
+                            <StackPanel Orientation="Horizontal">
+                                <Button Name="ExpandButton" Classes="IconButton">
+                                    <PathIcon Name="ExpandIcon" />
+                                </Button>
+                                <Button Name="FullScreenButton" Classes="IconButton">
+                                    <PathIcon Name="FullScreenIcon" />
+                                </Button>
+                                <Button Name="SettingsButton" Classes="IconButton">
+                                    <PathIcon Name="SettingsIcon" />
+                                </Button>
+                            </StackPanel>
+                        </Border>
 
                         <TextBlock Name="TotalPower" Grid.Column="2" Text="n/a" FontSize="22" FontWeight="SemiBold"
                                    HorizontalAlignment="Right" />

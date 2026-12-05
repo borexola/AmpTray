@@ -85,6 +85,8 @@ public partial class WidgetWindow : Window
         _care.Tick += (_, _) => { StepShift(); UpdateDim(); };
         _care.Start();
 
+        ExpandIcon.Data = Geometry.Parse(Ui.ViewModes.ExpandIcon);
+        SettingsIcon.Data = Geometry.Parse(Ui.ViewModes.SettingsIcon);
         ExpandButton.Click += (_, _) => ExpandToggleRequested?.Invoke();
         SettingsButton.Click += (_, _) => SettingsRequested?.Invoke();
         AckButton.Click += (_, _) => AcknowledgeRequested?.Invoke();
@@ -529,7 +531,7 @@ public partial class WidgetWindow : Window
     {
         _expanded = expanded;
         ApplyTextScale();
-        ExpandButton.Content = expanded ? "" : "";
+        ExpandIcon.Data = Geometry.Parse(expanded ? Ui.ViewModes.CollapseIcon : Ui.ViewModes.ExpandIcon);
         ExpandButton.ToolTip = expanded ? Loc.T("Compact view (double-click)") : Loc.T("Expanded view (double-click)");
 
         PinHeader.Visibility = Vis(expanded);

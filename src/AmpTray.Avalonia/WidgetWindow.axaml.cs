@@ -100,6 +100,8 @@ public partial class WidgetWindow : Window
         PointerEntered += (_, _) => SetHover(true);
         PointerExited += (_, _) => SetHover(false);
 
+        ExpandIcon.Data = StreamGeometry.Parse(ViewModes.ExpandIcon);
+        SettingsIcon.Data = StreamGeometry.Parse(ViewModes.SettingsIcon);
         ExpandButton.Click += (_, _) => ExpandToggleRequested?.Invoke();
         SettingsButton.Click += (_, _) => SettingsRequested?.Invoke();
         AckButton.Click += (_, _) => AcknowledgeRequested?.Invoke();
@@ -438,7 +440,7 @@ public partial class WidgetWindow : Window
     {
         _expanded = expanded;
         ApplyTextScale();
-        ExpandButton.Content = expanded ? "⤡" : "⤢";
+        ExpandIcon.Data = StreamGeometry.Parse(expanded ? ViewModes.CollapseIcon : ViewModes.ExpandIcon);
         ToolTip.SetTip(ExpandButton, expanded ? Loc.T("Compact view (double-click)") : Loc.T("Expanded view (double-click)"));
 
         PinHeader.IsVisible = expanded;

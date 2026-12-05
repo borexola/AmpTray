@@ -17,6 +17,7 @@
         <SolidColorBrush x:Key="DividerBrush" Color="#14FFFFFF" />
         <SolidColorBrush x:Key="TrackBrush" Color="#1FFFFFFF" />
         <SolidColorBrush x:Key="HoverBrush" Color="#14FFFFFF" />
+        <SolidColorBrush x:Key="ButtonBrush" Color="#2EFFFFFF" />
         <SolidColorBrush x:Key="TextPrimary" Color="#F2F4F7" />
         <SolidColorBrush x:Key="TextSecondary" Color="#8B93A1" />
         <SolidColorBrush x:Key="TextMuted" Color="#525A66" />
