@@ -442,8 +442,6 @@ public partial class SettingsWindow : Window
             if (_s.FullScreenMonitor.Length > 0 && screens.All(o => o.Item2 != _s.FullScreenMonitor)) screens.Add((_s.FullScreenMonitor, _s.FullScreenMonitor));
             Segmented(Loc.T("Full screen on"), screens.ToArray(), () => _s.FullScreenMonitor, v => _s.FullScreenMonitor = v);
         }
-        OpacityRow(Loc.T("Full screen opacity"), () => _s.FullScreenOpacity, v => _s.FullScreenOpacity = v,
-            Loc.T("Below 100 % the desktop behind a full-screen panel shows through. A window with a title bar is always solid."));
         TextSizeRow(Loc.T("Text size in a window or full screen"), () => _s.WindowTextScale, v => _s.WindowTextScale = v,
             Loc.T("There the panels are scaled to fill the space. Larger text takes room from the bars and the gaps, and changes nothing where the height of the screen is the limit: show fewer panels to make more room."));
         Note(Loc.T("Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown."));
@@ -452,6 +450,7 @@ public partial class SettingsWindow : Window
         Toggle(Loc.T("Always on top"), Loc.T("Off: behaves like a normal window and goes behind others when you click elsewhere"),
             () => _s.Topmost, v => _s.Topmost = v);
         OpacityRow(Loc.T("Opacity"), () => _s.Opacity, v => _s.Opacity = v,
+            Loc.T("Applies to the floating widget and to full screen, where the desktop shows through behind the panels. A window with a title bar is always solid.") + " " +
             Loc.T("At very low values the widget is easy to lose; it still responds to the mouse."));
         TextSizeRow(Loc.T("Text size"), () => _s.TextScale, v => _s.TextScale = v,
             Loc.T("Makes the floating widget larger or smaller, with everything on it."));

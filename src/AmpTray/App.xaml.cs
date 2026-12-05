@@ -550,7 +550,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             Math.Clamp(_settings.WindowTextScale, Settings.MinTextScale, Settings.MaxTextScale));
 
     private void ApplyOpacity() =>
-        _window?.SetOpacity(Math.Clamp(_settings.Opacity, Settings.MinOpacity, 1.0), Math.Clamp(_settings.FullScreenOpacity, Settings.MinOpacity, 1.0), _settings.OpaqueOnHover);
+        _window?.SetOpacity(Math.Clamp(_settings.Opacity, Settings.MinOpacity, 1.0), _settings.OpaqueOnHover);
 
     public bool StartupEnabled
     {

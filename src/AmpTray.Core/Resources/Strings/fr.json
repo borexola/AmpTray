@@ -336,8 +336,6 @@
   "Where it is": "Là où il se trouve",
   "A window or a full screen starts the way it was left.": "Une fenêtre ou un plein écran démarre tel qu'il a été laissé.",
   "Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown.": "Fenêtre est une fenêtre ordinaire : redimensionnez-la, agrandissez-la ou ancrez-la sur un côté de l'écran, et les panneaux se réorganisent et s'ajustent à sa taille. Plein écran remplit un écran, pour un écran de capteurs ou un moniteur secondaire. F11 active et désactive le plein écran et Échap le quitte. Panneaux et Disposition choisissent ce qui est affiché.",
-  "Full screen opacity": "Opacité en plein écran",
-  "Below 100 % the desktop behind a full-screen panel shows through. A window with a title bar is always solid.": "En dessous de 100 %, le bureau situé derrière un panneau en plein écran reste visible par transparence. Une fenêtre avec barre de titre est toujours opaque.",
   "Lock (click-through) applies to the floating widget only.": "Verrouiller (clics traversants) ne s'applique qu'au widget flottant.",
   "Custom alerts": "Alertes personnalisées",
   "Your own limits. An alert starts when a reading stays at or beyond its limit, and flashes, sounds and notifies like a fault.": "Vos propres limites. Une alerte se déclenche quand une mesure reste à sa limite ou au-delà, puis clignote, sonne et notifie comme un défaut.",
@@ -360,5 +358,6 @@
   "Text size": "Taille du texte",
   "Makes the floating widget larger or smaller, with everything on it.": "Agrandit ou réduit le widget flottant, avec tout ce qu'il contient.",
   "Text size in a window or full screen": "Taille du texte en fenêtre ou en plein écran",
-  "There the panels are scaled to fill the space. Larger text takes room from the bars and the gaps, and changes nothing where the height of the screen is the limit: show fewer panels to make more room.": "Les panneaux y sont mis à l'échelle pour remplir l'espace. Un texte plus grand prend de la place aux barres et aux espaces, et ne change rien là où la hauteur de l'écran est la limite : affichez moins de panneaux pour gagner de la place."
+  "There the panels are scaled to fill the space. Larger text takes room from the bars and the gaps, and changes nothing where the height of the screen is the limit: show fewer panels to make more room.": "Les panneaux y sont mis à l'échelle pour remplir l'espace. Un texte plus grand prend de la place aux barres et aux espaces, et ne change rien là où la hauteur de l'écran est la limite : affichez moins de panneaux pour gagner de la place.",
+  "Applies to the floating widget and to full screen, where the desktop shows through behind the panels. A window with a title bar is always solid.": "S'applique au widget flottant et au plein écran, où le bureau reste visible derrière les panneaux. Une fenêtre avec barre de titre est toujours opaque."
 }

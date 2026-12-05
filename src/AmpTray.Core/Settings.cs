@@ -31,7 +31,6 @@ public sealed class Settings
     public double WindowWidth { get; set; } = 960;
     public double WindowHeight { get; set; } = 540;
     public bool WindowMaximized { get; set; }
-    public double FullScreenOpacity { get; set; } = 1.0;    // 0.05 .. 1.0; the floating widget has its own (Opacity), a window is always solid
     public double TextScale { get; set; } = 1.0;            // 0.7 .. 1.5: the floating widget, all of it, is drawn this much larger or smaller
     public double WindowTextScale { get; set; } = 1.0;      // 0.7 .. 1.5: text against the room it has in a window or on a full screen
 
@@ -133,7 +132,6 @@ public sealed class Settings
         s.PollMs = Math.Clamp(s.PollMs, 250, 5000);
         s.GraphWindowSeconds = Math.Clamp(s.GraphWindowSeconds, 30, (int)PowerHistory.MaxAge.TotalSeconds);
         s.Opacity = double.IsFinite(s.Opacity) ? Math.Clamp(s.Opacity, MinOpacity, 1.0) : 1.0;
-        s.FullScreenOpacity = double.IsFinite(s.FullScreenOpacity) ? Math.Clamp(s.FullScreenOpacity, MinOpacity, 1.0) : 1.0;
         s.TextScale = double.IsFinite(s.TextScale) ? Math.Clamp(s.TextScale, MinTextScale, MaxTextScale) : 1.0;
         s.WindowTextScale = double.IsFinite(s.WindowTextScale) ? Math.Clamp(s.WindowTextScale, MinTextScale, MaxTextScale) : 1.0;
         s.AlarmVolume = Math.Clamp(s.AlarmVolume, 5, 100);
