@@ -27,6 +27,7 @@ public interface ISettingsHost
     void TestAlert();
     void TestShutdown();
     void PreviewOpacity();
+    void PreviewTextSize();
     bool ServiceInstalled { get; }
     bool ServiceRunning { get; }
     bool SetServiceInstalled(bool on);
@@ -144,13 +145,15 @@ public partial class SettingsWindow : Window
     // ===== Pages =====
     private void BuildPanelsPage()
     {
-        Header(Loc.T("Panels"), Loc.T("Choose what the compact view shows. The expanded view always shows every panel, and the header with total power is always visible."));
+        Header(Loc.T("Panels"), Loc.T("Choose what the compact view shows. The expanded view shows every panel unless you choose otherwise below, and the header with total power is always visible."));
         Toggle(Loc.T("Wires"), Loc.T("Current and voltage on each of the six wires"), () => _s.ShowWires, v => _s.ShowWires = v);
         Toggle(Loc.T("Temperatures"), Loc.T("Onboard in/out and the two external probes"), () => _s.ShowTemps, v => _s.ShowTemps = v);
         Toggle(Loc.T("GPU"), Loc.T("NVIDIA GPU load, power and VRAM. GPU temperatures always show at the top when an NVIDIA GPU is present."),
             () => _s.ShowGpu, v => _s.ShowGpu = v);
         Toggle(Loc.T("Power graph"), Loc.T("Realtime line graph of total power draw"), () => _s.ShowGraph, v => _s.ShowGraph = v);
         Toggle(Loc.T("Faults"), Loc.T("Active and logged device faults"), () => _s.ShowFaults, v => _s.ShowFaults = v);
+        Toggle(Loc.T("Use these choices in the expanded view too"), Loc.T("In a window or on a full screen. Fewer panels leave more room, so the rest is drawn larger."),
+            () => _s.ExpandedUsesPanelChoices, v => _s.ExpandedUsesPanelChoices = v);
 
         Header(Loc.T("Top bar"), Loc.T("Shown in both views when an NVIDIA GPU is present."));
         Toggle(Loc.T("GPU temperature at the top"), Loc.T("Gauge with the GPU (and memory) temperature next to the GPU name"), () => _s.ShowGpuTemp, v => _s.ShowGpuTemp = v);
@@ -463,6 +466,8 @@ public partial class SettingsWindow : Window
         }
         OpacityRow(Loc.T("Full screen opacity"), () => _s.FullScreenOpacity, v => _s.FullScreenOpacity = v,
             Loc.T("Below 100 % the desktop behind a full-screen panel shows through. A window with a title bar is always solid."));
+        TextSizeRow(Loc.T("Text size in a window or full screen"), () => _s.WindowTextScale, v => _s.WindowTextScale = v,
+            Loc.T("There the panels are scaled to fill the space. Larger text takes room from the bars and the gaps, and changes nothing where the height of the screen is the limit: show fewer panels to make more room."));
         Note(Loc.T("Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown.") + " " +
              Loc.T("Lock (click-through) applies to the floating widget only."));
 
@@ -473,6 +478,8 @@ public partial class SettingsWindow : Window
             () => _s.ClickThrough, v => _s.ClickThrough = v);
         OpacityRow(Loc.T("Opacity"), () => _s.Opacity, v => _s.Opacity = v,
             Loc.T("At very low values the widget is easy to lose; it still responds to the mouse unless click-through is on."));
+        TextSizeRow(Loc.T("Text size"), () => _s.TextScale, v => _s.TextScale = v,
+            Loc.T("Makes the floating widget larger or smaller, with everything on it."));
         Toggle(Loc.T("Opaque on hover"), Loc.T("Fade back to full opacity while the mouse is over the widget"),
             () => _s.OpaqueOnHover, v => _s.OpaqueOnHover = v);
         Toggle(Loc.T("Pixel shift"), Loc.T("Moves the widget by one pixel a minute, within a few pixels, so static text wears an OLED screen evenly"),
@@ -1048,20 +1055,28 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>Opacity slider from almost invisible to solid; previews live, saves shortly after the last change.</summary>
-    private void OpacityRow(string label, Func<double> get, Action<double> set, string note)
+    private void OpacityRow(string label, Func<double> get, Action<double> set, string note) =>
+        PercentRow(label, Settings.MinOpacity * 100, 100, 1, get, set, _host.PreviewOpacity, note);
+
+    /// <summary>Text size slider in steps of 5 %; previews live, saves shortly after the last change.</summary>
+    private void TextSizeRow(string label, Func<double> get, Action<double> set, string note) =>
+        PercentRow(label, Settings.MinTextScale * 100, Settings.MaxTextScale * 100, 5, get, set, _host.PreviewTextSize, note);
+
+    private void PercentRow(string label, double min, double max, double step, Func<double> get, Action<double> set, Action preview, string note)
     {
         Label(label);
         var row = new Grid { Margin = new Thickness(0, 0, 0, 4) };
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(52) });
 
+        double Snap(double v) => Math.Clamp(Math.Round(v / step) * step, min, max);
         var slider = new Slider
         {
             Style = Res("Slider"),
-            Minimum = Settings.MinOpacity * 100,
-            Maximum = 100,
-            Value = Math.Round(get() * 100),
-            SmallChange = 1,
+            Minimum = min,
+            Maximum = max,
+            Value = Snap(get() * 100),
+            SmallChange = step,
             LargeChange = 10,
             Margin = new Thickness(0, 0, 10, 0),
         };
@@ -1073,9 +1088,11 @@ public partial class SettingsWindow : Window
         save.Tick += (_, _) => { save.Stop(); Changed(); };
         slider.ValueChanged += (_, e) =>
         {
-            set(Math.Round(e.NewValue) / 100);
-            value.Text = $"{e.NewValue:0} %";
-            _host.PreviewOpacity();
+            double percent = Snap(e.NewValue);
+            if (Math.Abs(percent / 100 - get()) < 1e-9) return; // between two steps: nothing new
+            set(percent / 100);
+            value.Text = $"{percent:0} %";
+            preview();
             save.Stop();
             save.Start();
         };

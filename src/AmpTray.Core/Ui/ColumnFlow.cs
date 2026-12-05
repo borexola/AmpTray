@@ -31,6 +31,33 @@ public static class ColumnFlow
     /// <summary>Width of one column at scale 1: the content width of the compact and of the expanded widget.</summary>
     public const double CompactColumn = 262, ExpandedColumn = 410;
 
+    /// <summary>Narrowest a column can be before its content runs into itself: the limit of larger text in a window.</summary>
+    public const double CompactMinColumn = 226, ExpandedMinColumn = 290;
+
+    /// <summary>What the floating widget's card adds around its content: padding and border, left and right.</summary>
+    public const double WidgetChrome = 30;
+
+    /// <summary>
+    /// Width of one column in a window or on a full screen for a text size (1 = as designed).
+    /// Everything there is scaled to fill the window, so text gets larger against the rest by giving
+    /// the panels narrower columns (shorter bars, less air), and smaller by giving them wider ones.
+    /// Where the window's height is the limit, narrower columns change nothing: the text is already
+    /// as large as fits.
+    /// </summary>
+    public static double Column(bool expanded, double textScale)
+    {
+        double designed = expanded ? ExpandedColumn : CompactColumn, narrowest = expanded ? ExpandedMinColumn : CompactMinColumn;
+        if (!(textScale > 0) || !double.IsFinite(textScale)) return designed;
+        return Math.Max(narrowest, Math.Round(designed / textScale));
+    }
+
+    /// <summary>Width of the floating widget's card for a text size: there the whole content is drawn larger or smaller.</summary>
+    public static double WidgetWidth(bool expanded, double textScale)
+    {
+        if (!(textScale > 0) || !double.IsFinite(textScale)) textScale = 1;
+        return Math.Round((expanded ? ExpandedColumn : CompactColumn) * textScale) + WidgetChrome;
+    }
+
     /// <summary>Space between columns and between panels in a column (a divider line sits in the middle).</summary>
     public const double ColumnGap = 29, RowGap = 21;
 

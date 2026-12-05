@@ -20,8 +20,8 @@ public partial class WidgetWindow : Window
     public const double TempWarnC = 65;
     public const double TempCritC = 80;
 
-    private const double CompactWidth = 292;
-    private const double ExpandedWidth = 440;
+    /// <summary>Narrowest the widget gets (compact, at the smallest text size); anything below is a size from before the first layout.</summary>
+    private static readonly double NarrowestWidth = Ui.ColumnFlow.WidgetWidth(false, Settings.MinTextScale);
     private static readonly string[] TempLabels = { "IN", "OUT", "TS1", "TS2" };
 
     private static readonly string[] PinHeaderKeys = { "AMPS", "VOLTS", "WATTS", "PEAK" };
@@ -107,7 +107,7 @@ public partial class WidgetWindow : Window
     {
         if (!e.WidthChanged || e.PreviousSize.Width <= 0) return;
         // Only between the widget's own two widths: not while its content is away in a window, nor when it comes back.
-        if (InWindow || e.PreviousSize.Width < CompactWidth - 1 || e.NewSize.Width < CompactWidth - 1) return;
+        if (InWindow || e.PreviousSize.Width < NarrowestWidth - 1 || e.NewSize.Width < NarrowestWidth - 1) return;
         var source = PresentationSource.FromVisual(this);
         if (source?.CompositionTarget == null) return;
         var toDevice = source.CompositionTarget.TransformToDevice;
@@ -469,11 +469,48 @@ public partial class WidgetWindow : Window
         GpuSection.Visibility = Vis(gpu);
     }
 
+    private double _textScale = 1, _windowTextScale = 1;
+
+    /// <summary>
+    /// Text size, 1 = as designed. The floating widget is drawn larger or smaller as a whole; in a
+    /// window or on a full screen, where everything is scaled to fit, the columns get narrower or wider.
+    /// </summary>
+    public void SetTextScale(double widget, double window)
+    {
+        if (widget == _textScale && window == _windowTextScale) return;
+        _textScale = widget;
+        _windowTextScale = window;
+        ApplyTextScale();
+    }
+
+    private void ApplyTextScale()
+    {
+        if (InWindow)
+        {
+            Body.ColumnWidth = Ui.ColumnFlow.Column(_expanded, _windowTextScale);
+        }
+        else
+        {
+            SetBodyZoom(_textScale);
+            Panel.Width = Ui.ColumnFlow.WidgetWidth(_expanded, _textScale);
+        }
+    }
+
+    /// <summary>
+    /// Zooms the stacked panels. Text laid out for the pixel grid (the widget's normal mode) keeps
+    /// its unscaled spacing under a zoom, so zoomed text is laid out the ideal way instead.
+    /// </summary>
+    private void SetBodyZoom(double zoom)
+    {
+        Body.Zoom = zoom;
+        if (zoom == 1) Body.ClearValue(TextOptions.TextFormattingModeProperty);
+        else TextOptions.SetTextFormattingMode(Body, TextFormattingMode.Ideal);
+    }
+
     public void SetExpanded(bool expanded)
     {
         _expanded = expanded;
-        if (InWindow) Body.ColumnWidth = expanded ? Ui.ColumnFlow.ExpandedColumn : Ui.ColumnFlow.CompactColumn;
-        else Panel.Width = expanded ? ExpandedWidth : CompactWidth;
+        ApplyTextScale();
         ExpandButton.Content = expanded ? "" : "";
         ExpandButton.ToolTip = expanded ? Loc.T("Compact view (double-click)") : Loc.T("Expanded view (double-click)");
 

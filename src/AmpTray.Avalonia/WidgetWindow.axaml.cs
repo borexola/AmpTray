@@ -25,7 +25,6 @@ namespace AmpTray.Avalonia;
 public partial class WidgetWindow : Window
 {
     private const double CompactWidth = 292;
-    private const double ExpandedWidth = 440;
     private static readonly string[] TempLabels = { "IN", "OUT", "TS1", "TS2" };
     private static readonly string[] PinHeaderKeys = { "AMPS", "VOLTS", "WATTS", "PEAK" };
 
@@ -278,6 +277,25 @@ public partial class WidgetWindow : Window
         Topmost = false;
     }
 
+    /// <summary>
+    /// A window that sizes itself to its content is not allowed to get larger than the desktop's
+    /// "largest" screen, which Avalonia picks by width plus height. Next to an ordinary monitor, a
+    /// wide and low one (a 2560 × 720 sensor panel) is that screen, and the widget was cut off at its
+    /// height. The widget is measured again against the tallest screen and takes that size if it is
+    /// more; where nothing was cut, the second measure gives the same size and changes nothing.
+    /// </summary>
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        var size = base.MeasureOverride(availableSize);
+        if (InWindow || Screens.All.Count < 2) return size;
+        double room = 0;
+        foreach (var screen in Screens.All) room = Math.Max(room, screen.WorkingArea.Height / screen.Scaling);
+        if (!(room > size.Height + 0.5)) return size;
+        Root.Measure(new Size(double.PositiveInfinity, room));
+        var free = Root.DesiredSize;
+        return free.Height > size.Height + 0.5 ? new Size(Math.Max(size.Width, free.Width), free.Height) : size;
+    }
+
     /// <summary>Puts the window at a saved position, or near the top-right of the primary screen, always on a screen.</summary>
     public void PlaceWindow(double? left, double? top)
     {
@@ -371,11 +389,37 @@ public partial class WidgetWindow : Window
         GpuSection.IsVisible = gpu;
     }
 
+    private double _textScale = 1, _windowTextScale = 1;
+
+    /// <summary>
+    /// Text size, 1 = as designed. The floating widget is drawn larger or smaller as a whole; in a
+    /// window or on a full screen, where everything is scaled to fit, the columns get narrower or wider.
+    /// </summary>
+    public void SetTextScale(double widget, double window)
+    {
+        if (widget == _textScale && window == _windowTextScale) return;
+        _textScale = widget;
+        _windowTextScale = window;
+        ApplyTextScale();
+    }
+
+    private void ApplyTextScale()
+    {
+        if (InWindow)
+        {
+            Body.ColumnWidth = ColumnFlow.Column(_expanded, _windowTextScale);
+        }
+        else
+        {
+            Body.Zoom = _textScale;
+            Panel.Width = ColumnFlow.WidgetWidth(_expanded, _textScale);
+        }
+    }
+
     public void SetExpanded(bool expanded)
     {
         _expanded = expanded;
-        if (InWindow) Body.ColumnWidth = expanded ? ColumnFlow.ExpandedColumn : ColumnFlow.CompactColumn;
-        else Panel.Width = expanded ? ExpandedWidth : CompactWidth;
+        ApplyTextScale();
         ExpandButton.Content = expanded ? "⤡" : "⤢";
         ToolTip.SetTip(ExpandButton, expanded ? Loc.T("Compact view (double-click)") : Loc.T("Expanded view (double-click)"));
 

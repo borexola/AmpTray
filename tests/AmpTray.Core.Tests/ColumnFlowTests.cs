@@ -172,6 +172,50 @@ public class ColumnFlowTests
         Assert.Equal(50, tight[1].Height);
     }
 
+    [Fact]
+    public void Text_size_leaves_the_designed_sizes_alone_at_100_percent()
+    {
+        Assert.Equal(ColumnFlow.CompactColumn, ColumnFlow.Column(false, 1));
+        Assert.Equal(ColumnFlow.ExpandedColumn, ColumnFlow.Column(true, 1));
+        Assert.Equal(292, ColumnFlow.WidgetWidth(false, 1));
+        Assert.Equal(440, ColumnFlow.WidgetWidth(true, 1));
+    }
+
+    [Fact]
+    public void Larger_text_in_a_window_is_a_narrower_column_down_to_what_the_content_needs()
+    {
+        Assert.Equal(373, ColumnFlow.Column(true, 1.1));
+        Assert.Equal(ColumnFlow.ExpandedMinColumn, ColumnFlow.Column(true, 1.5));
+        Assert.Equal(ColumnFlow.CompactMinColumn, ColumnFlow.Column(false, 1.5));
+        Assert.Equal(586, ColumnFlow.Column(true, 0.7));
+        Assert.Equal(374, ColumnFlow.Column(false, 0.7));
+        // Nonsense leaves the layout as designed.
+        Assert.Equal(ColumnFlow.ExpandedColumn, ColumnFlow.Column(true, 0));
+        Assert.Equal(ColumnFlow.CompactColumn, ColumnFlow.Column(false, double.NaN));
+    }
+
+    [Fact]
+    public void Narrower_columns_make_everything_larger_where_the_width_is_the_limit_and_nothing_where_the_height_is()
+    {
+        double[] panels = { 60, 180, 70, 150, 140, 120 };
+        // A wide strip with one panel per column: the width decides.
+        var wide = ColumnFlow.Best(2560, 720, panels, ColumnFlow.Column(true, 1));
+        var wideLarger = ColumnFlow.Best(2560, 720, panels, ColumnFlow.Column(true, 1.2));
+        Assert.True(wideLarger.Scale > wide.Scale * 1.05, $"{wide} -> {wideLarger}");
+        // A tall narrow window in one column, as tall as the panels allow: the height decides.
+        var tall = ColumnFlow.Best(2000, 600, panels, ColumnFlow.Column(true, 1), current: 1);
+        var tallLarger = ColumnFlow.Best(2000, 600, panels, ColumnFlow.Column(true, 1.2), current: 1);
+        Assert.True(tallLarger.Scale >= tall.Scale);
+    }
+
+    [Fact]
+    public void The_floating_widget_grows_with_its_text()
+    {
+        Assert.Equal(Math.Round(262 * 1.5) + 30, ColumnFlow.WidgetWidth(false, 1.5));
+        Assert.Equal(Math.Round(410 * 0.7) + 30, ColumnFlow.WidgetWidth(true, 0.7));
+        Assert.Equal(440, ColumnFlow.WidgetWidth(true, double.NaN));
+    }
+
     [Theory]
     [InlineData(null, ViewModes.Widget)]
     [InlineData("", ViewModes.Widget)]

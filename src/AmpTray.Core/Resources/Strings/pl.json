@@ -85,7 +85,6 @@
   "Cancelling pauses this rule until its condition clears. Apps will be force-closed.": "Anulowanie wstrzymuje tę regułę, dopóki jej warunek nie zniknie. Aplikacje zostaną zamknięte na siłę.",
   "Can't write the log right now: {0}": "Nie można teraz zapisać dziennika: {0}",
   "Chip over-temp": "Przegrzanie układu",
-  "Choose what the compact view shows. The expanded view always shows every panel, and the header with total power is always visible.": "Wybierz, co pokazuje widok kompaktowy. Widok rozszerzony zawsze pokazuje wszystkie panele, a nagłówek z całkowitą mocą jest zawsze widoczny.",
   "cleared": "ustąpiła",
   "Clicks pass through the widget. Unlock from the tray menu.": "Kliknięcia przechodzą przez widżet. Odblokuj z menu zasobnika.",
   "Close": "Zamknij",
@@ -354,5 +353,12 @@
   "Highest wire current": "Najwyższy prąd przewodu",
   "Wire spread": "Rozrzut między przewodami",
   "Lowest wire voltage": "Najniższe napięcie przewodu",
-  "GPU power": "Moc GPU"
+  "GPU power": "Moc GPU",
+  "Choose what the compact view shows. The expanded view shows every panel unless you choose otherwise below, and the header with total power is always visible.": "Wybierz, co pokazuje widok kompaktowy. Widok rozszerzony pokazuje wszystkie panele, chyba że poniżej wybierzesz inaczej, a nagłówek z całkowitą mocą jest zawsze widoczny.",
+  "Use these choices in the expanded view too": "Stosuj te wybory także w widoku rozszerzonym",
+  "In a window or on a full screen. Fewer panels leave more room, so the rest is drawn larger.": "W oknie lub na pełnym ekranie. Mniej paneli zostawia więcej miejsca, więc reszta jest rysowana większa.",
+  "Text size": "Rozmiar tekstu",
+  "Makes the floating widget larger or smaller, with everything on it.": "Powiększa lub pomniejsza pływający widżet wraz ze wszystkim, co na nim jest.",
+  "Text size in a window or full screen": "Rozmiar tekstu w oknie lub na pełnym ekranie",
+  "There the panels are scaled to fill the space. Larger text takes room from the bars and the gaps, and changes nothing where the height of the screen is the limit: show fewer panels to make more room.": "Panele są tam skalowane tak, aby wypełnić miejsce. Większy tekst zabiera miejsce paskom i odstępom, a nie zmienia nic tam, gdzie ogranicza wysokość ekranu: pokaż mniej paneli, aby zyskać miejsce."
 }

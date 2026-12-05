@@ -32,6 +32,8 @@ public sealed class Settings
     public double WindowHeight { get; set; } = 540;
     public bool WindowMaximized { get; set; }
     public double FullScreenOpacity { get; set; } = 1.0;    // 0.05 .. 1.0; the floating widget has its own (Opacity), a window is always solid
+    public double TextScale { get; set; } = 1.0;            // 0.7 .. 1.5: the floating widget, all of it, is drawn this much larger or smaller
+    public double WindowTextScale { get; set; } = 1.0;      // 0.7 .. 1.5: text against the room it has in a window or on a full screen
 
     // Panels
     public bool ShowWires { get; set; } = true;
@@ -40,6 +42,8 @@ public sealed class Settings
     public bool ShowFaults { get; set; } = true;
     public bool ShowGpu { get; set; } = true;
     public bool ShowGpuTemp { get; set; } = true;  // top bar: GPU (and memory) temperature
+    /// <summary>Off: the expanded view shows every panel. On: in a window or on a full screen it shows the chosen ones, which leaves the rest more room.</summary>
+    public bool ExpandedUsesPanelChoices { get; set; }
     public bool ShowFps { get; set; } = true;      // top bar: FPS counter (needs the background service)
     public int GpuIndex { get; set; } // which NVIDIA GPU, when there are several
     public string Monitor { get; set; } = "";      // display device name the widget lives on; "" = wherever it was left
@@ -77,6 +81,10 @@ public sealed class Settings
     public ShutdownSettings Shutdown { get; set; } = new();
 
     public const double MinOpacity = 0.05;
+    public const double MinTextScale = 0.7, MaxTextScale = 1.5;
+
+    /// <summary>Whether the panel choices apply right now: always in the compact view, in the expanded one only where the user asked for it.</summary>
+    public bool PanelChoicesApply() => !Expanded || (ExpandedUsesPanelChoices && View != Ui.ViewModes.Widget);
 
     /// <summary>Smallest size of the window in window mode.</summary>
     public const double MinWindowWidth = 260, MinWindowHeight = 160;
@@ -126,6 +134,8 @@ public sealed class Settings
         s.GraphWindowSeconds = Math.Clamp(s.GraphWindowSeconds, 30, (int)PowerHistory.MaxAge.TotalSeconds);
         s.Opacity = double.IsFinite(s.Opacity) ? Math.Clamp(s.Opacity, MinOpacity, 1.0) : 1.0;
         s.FullScreenOpacity = double.IsFinite(s.FullScreenOpacity) ? Math.Clamp(s.FullScreenOpacity, MinOpacity, 1.0) : 1.0;
+        s.TextScale = double.IsFinite(s.TextScale) ? Math.Clamp(s.TextScale, MinTextScale, MaxTextScale) : 1.0;
+        s.WindowTextScale = double.IsFinite(s.WindowTextScale) ? Math.Clamp(s.WindowTextScale, MinTextScale, MaxTextScale) : 1.0;
         s.AlarmVolume = Math.Clamp(s.AlarmVolume, 5, 100);
         s.GpuIndex = Math.Max(0, s.GpuIndex);
         s.LogIntervalSeconds = Math.Max(0, s.LogIntervalSeconds);

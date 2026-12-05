@@ -286,7 +286,8 @@ public partial class WidgetWindow
         FlashLayer.CornerRadius = default;
         Body.Margin = default;
         Body.Flex = GraphSection;
-        Body.ColumnWidth = _expanded ? ColumnFlow.ExpandedColumn : ColumnFlow.CompactColumn;
+        Body.ColumnWidth = ColumnFlow.Column(_expanded, _windowTextScale);
+        Body.Zoom = 1;
         Body.Fill = true;
         foreach (var s in Sections) s.Children[0].IsVisible = false; // the layout draws its own lines between panels
         SetHover(false);
@@ -300,11 +301,17 @@ public partial class WidgetWindow
         _hostIdle.Stop();
         _host.Hide();
         _host.Content = null;
+        // A window keeps a list of the controls it still has to lay out, and taking the panel out
+        // puts the panel's texts on it (they lose the window's font). Left there, they are laid out
+        // by the wrong window after the move, and Avalonia throws once one of them is visible where
+        // it was hidden before. Worked off now, while they belong to no window, they are dropped.
+        _host.UpdateLayout();
 
         Body.Fill = false;
         Body.Shift = default;
         Body.Margin = new Thickness(14, 12, 14, 12);
-        Panel.Width = _expanded ? ExpandedWidth : CompactWidth;
+        Body.Zoom = _textScale;
+        Panel.Width = ColumnFlow.WidgetWidth(_expanded, _textScale);
         if (_placed && _widgetOnRight && Panel.Width != _widgetWidth)
         {
             // The layout changed while it was away: keep the right edge, and save the new left one.
