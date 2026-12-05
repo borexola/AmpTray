@@ -187,8 +187,9 @@ public class ColumnFlowTests
         Assert.Equal(373, ColumnFlow.Column(true, 1.1));
         Assert.Equal(ColumnFlow.ExpandedMinColumn, ColumnFlow.Column(true, 1.5));
         Assert.Equal(ColumnFlow.CompactMinColumn, ColumnFlow.Column(false, 1.5));
-        Assert.Equal(586, ColumnFlow.Column(true, 0.7));
-        Assert.Equal(374, ColumnFlow.Column(false, 0.7));
+        // Smaller text is not wider columns: the layout as designed is drawn smaller.
+        Assert.Equal(ColumnFlow.ExpandedColumn, ColumnFlow.Column(true, 0.7));
+        Assert.Equal(ColumnFlow.CompactColumn, ColumnFlow.Column(false, 0.7));
         // Nonsense leaves the layout as designed.
         Assert.Equal(ColumnFlow.ExpandedColumn, ColumnFlow.Column(true, 0));
         Assert.Equal(ColumnFlow.CompactColumn, ColumnFlow.Column(false, double.NaN));
@@ -206,6 +207,55 @@ public class ColumnFlowTests
         var tall = ColumnFlow.Best(2000, 600, panels, ColumnFlow.Column(true, 1), current: 1);
         var tallLarger = ColumnFlow.Best(2000, 600, panels, ColumnFlow.Column(true, 1.2), current: 1);
         Assert.True(tallLarger.Scale >= tall.Scale);
+    }
+
+    [Fact]
+    public void Panels_that_are_shorter_in_a_wider_column_get_the_scale_that_really_fits()
+    {
+        // Three panels that fold their rows in a column under 400: taller there, by half.
+        double[] HeightsAt(double column) => column < 400 ? new double[] { 150, 300, 150 } : new double[] { 100, 200, 100 };
+        // One column in a window whose height is the limit. Measured at the narrowest column only,
+        // the panels look taller than they will be in the column they get.
+        var narrowOnly = ColumnFlow.Best(1000, 1000, HeightsAt(290), 290, current: 1);
+        var measured = ColumnFlow.BestMeasured(1000, 1000, 290, HeightsAt, current: 1);
+        var designed = ColumnFlow.Best(1000, 1000, HeightsAt(410), 410, current: 1);
+        Assert.True(measured.Scale > narrowOnly.Scale * 1.2, $"{narrowOnly} -> {measured}");
+        // It finds what the layout as designed gets (to within the half percent the search stops at), and what is drawn fits.
+        Assert.True(measured.Scale >= designed.Scale * 0.995, $"{designed} -> {measured}");
+        double column = ColumnFlow.ColumnAt(1000, measured.Scale, measured.Columns, 290);
+        var heights = HeightsAt(column);
+        Assert.True((ColumnFlow.Tallest(heights, ColumnFlow.Split(heights, measured.Columns)) + 2 * ColumnFlow.PadY) * measured.Scale <= 1000 + 1e-6);
+        Assert.True(column >= 290);
+    }
+
+    [Fact]
+    public void Measuring_changes_nothing_where_the_width_is_the_limit_or_the_height_does_not_depend_on_it()
+    {
+        double[] panels = { 60, 180, 70, 150, 140, 120 };
+        foreach (var (w, h) in new[] { (2560.0, 720.0), (1440.0, 2560.0), (1920.0, 1080.0), (700.0, 400.0) })
+            Assert.Equal(ColumnFlow.Best(w, h, panels, 290), ColumnFlow.BestMeasured(w, h, 290, _ => panels));
+        Assert.Equal(new ColumnFlow.Fit(1, 1), ColumnFlow.BestMeasured(1000, 1000, 290, _ => Array.Empty<double>()));
+    }
+
+    [Fact]
+    public void Columns_share_the_width_and_are_never_narrower_than_asked()
+    {
+        // Two columns at scale 2 in a window 2000 wide: (1000 - 2 * 16 - 29) / 2.
+        Assert.Equal(469.5, ColumnFlow.ColumnAt(2000, 2, 2, 290));
+        Assert.Equal(290, ColumnFlow.ColumnAt(2000, 4, 2, 290));
+    }
+
+    [Theory]
+    [InlineData(1.5, 1.5, null)]   // all of it
+    [InlineData(1.5, 1.49, null)]  // near enough
+    [InlineData(1.5, 1.12, 112)]
+    [InlineData(1.5, 1.0, 100)]
+    [InlineData(1.2, 0.98, 100)]   // never reported as smaller than 100 %
+    [InlineData(1.0, 1.0, null)]   // nothing larger was asked for
+    [InlineData(0.7, 0.7, null)]
+    public void A_text_size_that_could_not_be_given_in_full_is_reported(double asked, double gain, int? expected)
+    {
+        Assert.Equal(expected, ColumnFlow.Shortfall(asked, gain));
     }
 
     [Fact]

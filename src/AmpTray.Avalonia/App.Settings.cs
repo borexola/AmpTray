@@ -29,6 +29,8 @@ public partial class App : ISettingsHost
     /// <summary>Live preview while a text size slider is being dragged.</summary>
     public void PreviewTextSize() => ApplyTextSize();
 
+    public (double Gain, bool FewerPanelsHelp)? WindowTextSize => _window?.WindowTextSize;
+
     private void ApplyTextSize() =>
         _window?.SetTextScale(Math.Clamp(_settings.TextScale, Settings.MinTextScale, Settings.MaxTextScale),
             Math.Clamp(_settings.WindowTextScale, Settings.MinTextScale, Settings.MaxTextScale));

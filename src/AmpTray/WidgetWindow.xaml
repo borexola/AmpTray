@@ -210,9 +210,14 @@
                         </Grid>
                         <local:PowerGraph x:Name="Graph" Grid.Row="2" MinHeight="64" />
                         <Grid x:Name="SessionRow" Grid.Row="3" Visibility="Collapsed" Margin="0,8,0,0">
+                            <!-- The text wraps beside the button, not under it, when the column is narrow -->
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
                             <TextBlock x:Name="SessionText" FontSize="11" Foreground="{DynamicResource TextSecondary}"
                                        VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,0" />
-                            <Button x:Name="ResetStatsButton" Style="{StaticResource PillButton}" HorizontalAlignment="Right" />
+                            <Button x:Name="ResetStatsButton" Grid.Column="1" Style="{StaticResource PillButton}" HorizontalAlignment="Right" />
                         </Grid>
                     </Grid>
 

@@ -162,10 +162,10 @@
                                        Foreground="{DynamicResource TextMuted}" FontWeight="Normal" />
                         </Grid>
                         <c:PowerGraph Name="Graph" Grid.Row="2" MinHeight="64" />
-                        <Grid Name="SessionRow" Grid.Row="3" IsVisible="False" Margin="0,8,0,0">
+                        <Grid Name="SessionRow" Grid.Row="3" IsVisible="False" Margin="0,8,0,0" ColumnDefinitions="*,Auto">
                             <TextBlock Name="SessionText" FontSize="11" Foreground="{DynamicResource TextSecondary}"
                                        VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,0" />
-                            <Button Name="ResetStatsButton" Classes="PillButton" HorizontalAlignment="Right" />
+                            <Button Name="ResetStatsButton" Grid.Column="1" Classes="PillButton" HorizontalAlignment="Right" />
                         </Grid>
                     </Grid>
 

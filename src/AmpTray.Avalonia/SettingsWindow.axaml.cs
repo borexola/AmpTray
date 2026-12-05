@@ -443,7 +443,7 @@ public partial class SettingsWindow : Window
             Segmented(Loc.T("Full screen on"), screens.ToArray(), () => _s.FullScreenMonitor, v => _s.FullScreenMonitor = v);
         }
         TextSizeRow(Loc.T("Text size in a window or full screen"), () => _s.WindowTextScale, v => _s.WindowTextScale = v,
-            Loc.T("There the panels are scaled to fill the space. Larger text takes room from the bars and the gaps, and changes nothing where the height of the screen is the limit: show fewer panels to make more room."));
+            Loc.T("There the panels are scaled to fill the space, and 100 % is the largest at which they fit as designed. Smaller draws everything smaller. Larger takes room from the bars and the gaps where the width of the screen is the limit; where the height is, show fewer panels instead."), WindowTextStatus);
         Note(Loc.T("Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown."));
 
         Header(Loc.T("Window"), null);
@@ -621,10 +621,19 @@ public partial class SettingsWindow : Window
         PercentRow(label, Settings.MinOpacity * 100, 100, 1, get, set, _host.PreviewOpacity, note);
 
     /// <summary>Text size slider in steps of 5 %; previews live, saves shortly after the last change.</summary>
-    private void TextSizeRow(string label, Func<double> get, Action<double> set, string note) =>
-        PercentRow(label, Settings.MinTextScale * 100, Settings.MaxTextScale * 100, 5, get, set, _host.PreviewTextSize, note);
+    private void TextSizeRow(string label, Func<double> get, Action<double> set, string note, Func<string?>? status = null) =>
+        PercentRow(label, Settings.MinTextScale * 100, Settings.MaxTextScale * 100, 5, get, set, _host.PreviewTextSize, note, status);
 
-    private void PercentRow(string label, double min, double max, double step, Func<double> get, Action<double> set, Action preview, string note)
+    /// <summary>Says so when the window or full screen could not make the text as large as asked: there it is scaled to fit.</summary>
+    private string? WindowTextStatus()
+    {
+        if (_host.WindowTextSize is not { } got || Ui.ColumnFlow.Shortfall(_s.WindowTextScale, got.Gain) is not int percent) return null;
+        return got.FewerPanelsHelp
+            ? Loc.F("As large as fits here with the panels shown: {0} %. For larger text, show fewer panels (Panels page).", percent)
+            : Loc.F("As large as the panels allow here: {0} %.", percent);
+    }
+
+    private void PercentRow(string label, double min, double max, double step, Func<double> get, Action<double> set, Action preview, string note, Func<string?>? status = null)
     {
         Label(label);
         var row = new Grid { Margin = new Thickness(0, 0, 0, 4), ColumnDefinitions = new ColumnDefinitions("*,52") };
@@ -646,6 +655,23 @@ public partial class SettingsWindow : Window
 
         var save = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
         save.Tick += (_, _) => { save.Stop(); Changed(); };
+
+        // What came of it is known once the panels have been laid out again.
+        TextBlock? state = null;
+        DispatcherTimer? look = null;
+        if (status != null)
+        {
+            state = new TextBlock { FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4), IsVisible = false };
+            Ref(state, TextBlock.ForegroundProperty, "WarnBrush");
+            look = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+            look.Tick += (_, _) =>
+            {
+                look.Stop();
+                string? text = status();
+                state.Text = text ?? "";
+                state.IsVisible = text != null;
+            };
+        }
         slider.ValueChanged += (_, e) =>
         {
             double percent = Snap(e.NewValue);
@@ -655,12 +681,16 @@ public partial class SettingsWindow : Window
             preview();
             save.Stop();
             save.Start();
+            look?.Stop();
+            look?.Start();
         };
 
         row.Children.Add(slider);
         row.Children.Add(value);
         Page.Children.Add(row);
         Note(note);
+        if (state != null) Page.Children.Add(state);
+        look?.Start();
     }
 
     private StackPanel RuleCard(string title, Func<bool> get, Action<bool> set)

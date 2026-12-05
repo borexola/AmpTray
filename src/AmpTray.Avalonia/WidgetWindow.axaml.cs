@@ -402,11 +402,30 @@ public partial class WidgetWindow : Window
         ApplyTextScale();
     }
 
+    /// <summary>
+    /// The columns of a window or full screen for its text size. Below 100 % everything is drawn
+    /// that much smaller than the largest that fits; above, the columns may get narrower.
+    /// </summary>
+    private void SetColumns()
+    {
+        Body.ColumnWidth = ColumnFlow.Column(_expanded, 1);
+        Body.NarrowColumnWidth = _windowTextScale > 1 ? ColumnFlow.Column(_expanded, _windowTextScale) : 0;
+        Body.Zoom = Math.Min(1, _windowTextScale);
+    }
+
+    /// <summary>
+    /// What the text size of a window or full screen came to in the last layout: how much larger or
+    /// smaller than at 100 % everything is drawn, and whether fewer panels would leave room for
+    /// more (the height is the limit, or there are several columns; a single column as wide as the
+    /// window gains nothing from it). Null in the floating widget.
+    /// </summary>
+    public (double Gain, bool FewerPanelsHelp)? WindowTextSize => InWindow && Body.Fill ? (Body.TextGain, Body.HeightLimited || Body.Current.Columns > 1) : null;
+
     private void ApplyTextScale()
     {
         if (InWindow)
         {
-            Body.ColumnWidth = ColumnFlow.Column(_expanded, _windowTextScale);
+            SetColumns();
         }
         else
         {

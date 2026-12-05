@@ -286,8 +286,7 @@ public partial class WidgetWindow
         FlashLayer.CornerRadius = default;
         Body.Margin = default;
         Body.Flex = GraphSection;
-        Body.ColumnWidth = ColumnFlow.Column(_expanded, _windowTextScale);
-        Body.Zoom = 1;
+        SetColumns();
         Body.Fill = true;
         foreach (var s in Sections) s.Children[0].IsVisible = false; // the layout draws its own lines between panels
         SetHover(false);
@@ -310,6 +309,7 @@ public partial class WidgetWindow
         Body.Fill = false;
         Body.Shift = default;
         Body.Margin = new Thickness(14, 12, 14, 12);
+        Body.NarrowColumnWidth = 0;
         Body.Zoom = _textScale;
         Panel.Width = ColumnFlow.WidgetWidth(_expanded, _textScale);
         if (_placed && _widgetOnRight && Panel.Width != _widgetWidth)

@@ -38,18 +38,25 @@ public static class ColumnFlow
     public const double WidgetChrome = 30;
 
     /// <summary>
-    /// Width of one column in a window or on a full screen for a text size (1 = as designed).
-    /// Everything there is scaled to fill the window, so text gets larger against the rest by giving
-    /// the panels narrower columns (shorter bars, less air), and smaller by giving them wider ones.
-    /// Where the window's height is the limit, narrower columns change nothing: the text is already
-    /// as large as fits.
+    /// Narrowest a column may be in a window or on a full screen for a text size above 1 (as
+    /// designed at 1 and below). Everything there is scaled to fill the window, so text gets larger
+    /// against the rest by giving the panels narrower columns (shorter bars, less air). Where the
+    /// window's height is the limit, narrower columns change nothing: the text is already as large
+    /// as fits. Smaller text is not a matter of columns: the whole layout is drawn smaller.
     /// </summary>
     public static double Column(bool expanded, double textScale)
     {
         double designed = expanded ? ExpandedColumn : CompactColumn, narrowest = expanded ? ExpandedMinColumn : CompactMinColumn;
         if (!(textScale > 0) || !double.IsFinite(textScale)) return designed;
-        return Math.Max(narrowest, Math.Round(designed / textScale));
+        return Math.Clamp(Math.Round(designed / textScale), narrowest, designed);
     }
+
+    /// <summary>
+    /// What a text size above 100 % came to, in percent, when the layout could not give all of it
+    /// (<paramref name="gain"/>: how much larger than at 100 % everything is drawn); null when it did.
+    /// </summary>
+    public static int? Shortfall(double asked, double gain) =>
+        asked > 1 && gain < asked - 0.02 ? (int)Math.Round(Math.Max(1, gain) * 100) : null;
 
     /// <summary>Width of the floating widget's card for a text size: there the whole content is drawn larger or smaller.</summary>
     public static double WidgetWidth(bool expanded, double textScale)
@@ -166,9 +173,61 @@ public static class ColumnFlow
 
     private static double ScaleFor(double width, double height, IReadOnlyList<double> heights, double columnWidth, int columns)
     {
-        double w = columns * columnWidth + (columns - 1) * ColumnGap + 2 * PadX;
         double h = Tallest(heights, Split(heights, columns)) + 2 * PadY;
-        return Math.Min(width / w, height / h);
+        return Math.Min(WidthScale(width, columnWidth, columns), height / h);
+    }
+
+    /// <summary>The scale at which <paramref name="columns"/> columns of <paramref name="columnWidth"/> are exactly as wide as the window.</summary>
+    private static double WidthScale(double width, double columnWidth, int columns) =>
+        width / (columns * columnWidth + (columns - 1) * ColumnGap + 2 * PadX);
+
+    /// <summary>
+    /// Width a column gets at a scale: the columns share the width of the window, and are never
+    /// narrower than <paramref name="columnWidth"/>.
+    /// </summary>
+    public static double ColumnAt(double width, double scale, int columns, double columnWidth) =>
+        Math.Max(columnWidth, (width / scale - 2 * PadX - (columns - 1) * ColumnGap) / columns);
+
+    /// <summary>
+    /// As <see cref="Best"/>, for panels whose height depends on their width (text that wraps in a
+    /// narrow column, rows that fold). Where the height of the window is the limit, the columns end
+    /// up wider than <paramref name="columnWidth"/>, and the panels may be shorter there than
+    /// <see cref="Best"/> assumed: <paramref name="heightsAt"/> measures them at a column width, and
+    /// the largest scale at which they really fit is searched for. Used for larger text, where
+    /// <paramref name="columnWidth"/> is the narrowest a column may be rather than its designed width.
+    /// </summary>
+    public static Fit BestMeasured(double width, double height, double columnWidth, Func<double, IReadOnlyList<double>> heightsAt, int current = 0)
+    {
+        if (!(width > 0) || !(height > 0) || !(columnWidth > 0)) return new Fit(1, 1);
+        var heights = heightsAt(columnWidth);
+        if (heights.Count == 0) return new Fit(1, 1);
+
+        Fit best = default, kept = default;
+        for (int n = 1; n <= heights.Count; n++)
+        {
+            double byWidth = WidthScale(width, columnWidth, n);
+            double scale = ScaleFor(width, height, heights, columnWidth, n);
+            // The height is the limit, and this number of columns can still win: look for what really fits.
+            if (scale < byWidth - 1e-9 && (byWidth > best.Scale || n == current))
+                scale = LargestThatFits(width, height, columnWidth, n, heightsAt, scale, byWidth);
+            if (scale > best.Scale + 1e-9) best = new Fit(n, scale);
+            if (n == current) kept = new Fit(n, scale);
+        }
+        if (kept.Columns > 0 && kept.Scale * KeepColumns >= best.Scale) best = kept;
+        return best with { Scale = Math.Max(MinScale, best.Scale) };
+    }
+
+    /// <summary>The largest scale between <paramref name="fits"/> and <paramref name="tooLarge"/> at which the panels, measured at the width their columns get there, are no taller than the window.</summary>
+    private static double LargestThatFits(double width, double height, double columnWidth, int columns, Func<double, IReadOnlyList<double>> heightsAt, double fits, double tooLarge)
+    {
+        for (int i = 0; i < 8 && tooLarge - fits > fits * 0.004; i++)
+        {
+            double scale = (fits + tooLarge) / 2;
+            var heights = heightsAt(ColumnAt(width, scale, columns, columnWidth));
+            if ((Tallest(heights, Split(heights, columns)) + 2 * PadY) * scale <= height + 1e-6) fits = scale;
+            else tooLarge = scale;
+        }
+        return fits;
     }
 
     /// <summary>
