@@ -35,7 +35,7 @@ public partial class WidgetWindow : Window
     private readonly TextBlock[] _faultNames = new TextBlock[6];
     private readonly TextBlock[] _pinHeaderCells = new TextBlock[PinHeaderKeys.Length];
     private bool _expanded, _topmost = true, _opaqueOnHover = true;
-    private double _baseOpacity = 1;
+    private double _baseOpacity = 1, _fullScreenOpacity = 1;
     private SensorSnapshot? _last;
     private SessionStats? _stats;
     private string _port = "";
@@ -178,19 +178,33 @@ public partial class WidgetWindow : Window
         if (_host != null) _host.Topmost = on;
     }
 
-    /// <summary>Resting opacity (down to almost invisible) and whether hovering brings the widget back to full.</summary>
-    public void SetOpacity(double value, bool opaqueOnHover)
+    /// <summary>
+    /// Resting opacity (down to almost invisible) of the floating widget and of the full-screen view,
+    /// and whether hovering brings it back to full. A window with a title bar is always solid.
+    /// </summary>
+    public void SetOpacity(double widget, double fullScreen, bool opaqueOnHover)
     {
-        _baseOpacity = value;
+        _baseOpacity = widget;
+        _fullScreenOpacity = fullScreen;
         _opaqueOnHover = opaqueOnHover;
-        ApplyAlpha(opaqueOnHover && IsPointerOver ? 1 : value);
+        RefreshAlpha();
     }
+
+    /// <summary>The opacity of the view that is shown, while the pointer is elsewhere.</summary>
+    private double RestOpacity => !InWindow ? _baseOpacity : CoversScreen ? _fullScreenOpacity : 1;
+
+    private void RefreshAlpha() => ApplyAlpha(_opaqueOnHover && (InWindow ? _hover : IsPointerOver) ? 1 : RestOpacity);
 
     /// <summary>
     /// Fades only the panel background; text, bars, gauges and banners keep their full colour.
-    /// A window (or a whole screen) is always solid: there the panel is the window's own background.
+    /// In full screen the window behind the panel is made see-through with it, so the desktop shows.
     /// </summary>
-    private void ApplyAlpha(double opacity) => AppTheme.SetPanelAlpha(InWindow ? 1 : Math.Clamp(opacity, 0, 1));
+    private void ApplyAlpha(double opacity)
+    {
+        opacity = Math.Clamp(opacity, 0, 1);
+        AppTheme.SetPanelAlpha(opacity);
+        _host?.SetSeeThrough(InWindow && opacity < 1);
+    }
 
     // ===== Screen care (OLED) =====
     /// <summary>Pixel shift walks the widget around its position; dim-when-idle fades the content after a few quiet minutes.</summary>

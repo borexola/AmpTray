@@ -24,8 +24,10 @@ public partial class App : ISettingsHost
     }
 
     /// <summary>Live preview while the opacity slider is being dragged; the value is saved by ApplySettings afterwards.</summary>
-    public void PreviewOpacity(double opacity) =>
-        _window?.SetOpacity(Math.Clamp(opacity, Settings.MinOpacity, 1.0), _settings.OpaqueOnHover);
+    public void PreviewOpacity() => ApplyOpacity();
+
+    private void ApplyOpacity() =>
+        _window?.SetOpacity(Math.Clamp(_settings.Opacity, Settings.MinOpacity, 1.0), Math.Clamp(_settings.FullScreenOpacity, Settings.MinOpacity, 1.0), _settings.OpaqueOnHover);
 
     /// <summary>Turns the systemd service on or off through pkexec (password prompt).</summary>
     public bool SetServiceInstalled(bool on)

@@ -66,6 +66,7 @@ public partial class SettingsWindow : Window
         TitleBar.PointerPressed += (_, e) => { if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) BeginMoveDrag(e); };
         CloseButton.Click += (_, _) => Close();
         KeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
+        KeyboardHome.Attach(this); // Esc closes this window, not the full screen behind it
         // A number typed but not yet confirmed with Enter/Tab must not be lost on Close or Escape.
         Closing += (_, _) => CommitPending();
 
@@ -323,13 +324,15 @@ public partial class SettingsWindow : Window
             if (_s.FullScreenMonitor.Length > 0 && screens.All(o => o.Item2 != _s.FullScreenMonitor)) screens.Add((_s.FullScreenMonitor, _s.FullScreenMonitor));
             Segmented(Loc.T("Full screen on"), screens.ToArray(), () => _s.FullScreenMonitor, v => _s.FullScreenMonitor = v);
         }
-        Note(Loc.T("Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown.") + " " +
-             Loc.T("Opacity applies to the floating widget only."));
+        OpacityRow(Loc.T("Full screen opacity"), () => _s.FullScreenOpacity, v => _s.FullScreenOpacity = v,
+            Loc.T("Below 100 % the desktop behind a full-screen panel shows through. A window with a title bar is always solid."));
+        Note(Loc.T("Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown."));
 
         Header(Loc.T("Window"), null);
         Toggle(Loc.T("Always on top"), Loc.T("Off: behaves like a normal window and goes behind others when you click elsewhere"),
             () => _s.Topmost, v => _s.Topmost = v);
-        OpacityRow();
+        OpacityRow(Loc.T("Opacity"), () => _s.Opacity, v => _s.Opacity = v,
+            Loc.T("At very low values the widget is easy to lose; it still responds to the mouse."));
         Toggle(Loc.T("Opaque on hover"), Loc.T("Fade back to full opacity while the mouse is over the widget"),
             () => _s.OpaqueOnHover, v => _s.OpaqueOnHover = v);
         Toggle(Loc.T("Pixel shift"), Loc.T("Moves the widget by one pixel a minute, within a few pixels, so static text wears an OLED screen evenly"),
@@ -493,16 +496,16 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>Opacity slider from almost invisible to solid; previews live, saves shortly after the last change.</summary>
-    private void OpacityRow()
+    private void OpacityRow(string label, Func<double> get, Action<double> set, string note)
     {
-        Label(Loc.T("Opacity"));
+        Label(label);
         var row = new Grid { Margin = new Thickness(0, 0, 0, 4), ColumnDefinitions = new ColumnDefinitions("*,52") };
 
         var slider = new Slider
         {
             Minimum = Settings.MinOpacity * 100,
             Maximum = 100,
-            Value = Math.Round(_s.Opacity * 100),
+            Value = Math.Round(get() * 100),
             SmallChange = 1,
             LargeChange = 10,
             Margin = new Thickness(0, 0, 10, 0),
@@ -516,9 +519,9 @@ public partial class SettingsWindow : Window
         save.Tick += (_, _) => { save.Stop(); Changed(); };
         slider.ValueChanged += (_, e) =>
         {
-            _s.Opacity = Math.Round(e.NewValue) / 100;
+            set(Math.Round(e.NewValue) / 100);
             value.Text = $"{e.NewValue:0} %";
-            _host.PreviewOpacity(_s.Opacity);
+            _host.PreviewOpacity();
             save.Stop();
             save.Start();
         };
@@ -526,7 +529,7 @@ public partial class SettingsWindow : Window
         row.Children.Add(slider);
         row.Children.Add(value);
         Page.Children.Add(row);
-        Note(Loc.T("At very low values the widget is easy to lose; it still responds to the mouse."));
+        Note(note);
     }
 
     private StackPanel RuleCard(string title, Func<bool> get, Action<bool> set)

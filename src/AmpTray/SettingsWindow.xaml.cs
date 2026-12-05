@@ -26,7 +26,7 @@ public interface ISettingsHost
     void SetView(string view, string screen);
     void TestAlert();
     void TestShutdown();
-    void PreviewOpacity(double opacity);
+    void PreviewOpacity();
     bool ServiceInstalled { get; }
     bool ServiceRunning { get; }
     bool SetServiceInstalled(bool on);
@@ -349,15 +349,18 @@ public partial class SettingsWindow : Window
             if (_s.FullScreenMonitor.Length > 0 && options.All(o => o.Item2 != _s.FullScreenMonitor)) options.Add((_s.FullScreenMonitor, _s.FullScreenMonitor));
             Segmented(Loc.T("Full screen on"), options.ToArray(), () => _s.FullScreenMonitor, v => _s.FullScreenMonitor = v);
         }
+        OpacityRow(Loc.T("Full screen opacity"), () => _s.FullScreenOpacity, v => _s.FullScreenOpacity = v,
+            Loc.T("Below 100 % the desktop behind a full-screen panel shows through. A window with a title bar is always solid."));
         Note(Loc.T("Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown.") + " " +
-             Loc.T("Lock (click-through) and Opacity apply to the floating widget only."));
+             Loc.T("Lock (click-through) applies to the floating widget only."));
 
         Header(Loc.T("Window"), null);
         Toggle(Loc.T("Always on top"), Loc.T("Off: behaves like a normal window and goes behind others when you click elsewhere"),
             () => _s.Topmost, v => _s.Topmost = v);
         Toggle(Loc.T("Lock (click-through)"), Loc.T("Clicks pass through the widget. Unlock from the tray menu."),
             () => _s.ClickThrough, v => _s.ClickThrough = v);
-        OpacityRow();
+        OpacityRow(Loc.T("Opacity"), () => _s.Opacity, v => _s.Opacity = v,
+            Loc.T("At very low values the widget is easy to lose; it still responds to the mouse unless click-through is on."));
         Toggle(Loc.T("Opaque on hover"), Loc.T("Fade back to full opacity while the mouse is over the widget"),
             () => _s.OpaqueOnHover, v => _s.OpaqueOnHover = v);
         Toggle(Loc.T("Pixel shift"), Loc.T("Moves the widget by one pixel a minute, within a few pixels, so static text wears an OLED screen evenly"),
@@ -933,9 +936,9 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>Opacity slider from almost invisible to solid; previews live, saves shortly after the last change.</summary>
-    private void OpacityRow()
+    private void OpacityRow(string label, Func<double> get, Action<double> set, string note)
     {
-        Label(Loc.T("Opacity"));
+        Label(label);
         var row = new Grid { Margin = new Thickness(0, 0, 0, 4) };
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(52) });
@@ -945,7 +948,7 @@ public partial class SettingsWindow : Window
             Style = Res("Slider"),
             Minimum = Settings.MinOpacity * 100,
             Maximum = 100,
-            Value = Math.Round(_s.Opacity * 100),
+            Value = Math.Round(get() * 100),
             SmallChange = 1,
             LargeChange = 10,
             Margin = new Thickness(0, 0, 10, 0),
@@ -958,9 +961,9 @@ public partial class SettingsWindow : Window
         save.Tick += (_, _) => { save.Stop(); Changed(); };
         slider.ValueChanged += (_, e) =>
         {
-            _s.Opacity = Math.Round(e.NewValue) / 100;
+            set(Math.Round(e.NewValue) / 100);
             value.Text = $"{e.NewValue:0} %";
-            _host.PreviewOpacity(_s.Opacity);
+            _host.PreviewOpacity();
             save.Stop();
             save.Start();
         };
@@ -968,7 +971,7 @@ public partial class SettingsWindow : Window
         row.Children.Add(slider);
         row.Children.Add(value);
         Page.Children.Add(row);
-        Note(Loc.T("At very low values the widget is easy to lose; it still responds to the mouse unless click-through is on."));
+        Note(note);
     }
 
     private StackPanel RuleCard(string title, Func<bool> get, Action<bool> set)

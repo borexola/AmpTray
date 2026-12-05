@@ -202,9 +202,10 @@ internal static class Native
     /// target this makes a plain WPF window show the desktop through its translucent pixels, without
     /// the bitmap round trip of a layered (AllowsTransparency) window.
     /// </summary>
-    public static void ExtendFrameIntoClientArea(IntPtr hWnd)
+    public static void ExtendFrameIntoClientArea(IntPtr hWnd, bool on = true)
     {
-        var m = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+        int edge = on ? -1 : 0;
+        var m = new MARGINS { Left = edge, Right = edge, Top = edge, Bottom = edge };
         try { DwmExtendFrameIntoClientArea(hWnd, ref m); } catch { }
     }
 

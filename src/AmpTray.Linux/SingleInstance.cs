@@ -51,12 +51,8 @@ public static class SingleInstance
     /// <summary>Calls <paramref name="onShow"/> (on a thread-pool thread) each time another launch leaves the flag.</summary>
     public static IDisposable WatchShow(Action onShow)
     {
-        var watcher = new FileSystemWatcher(Dir, ShowName)
-        {
-            NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime,
-        };
         Timer? debounce = null;
-        void Trigger(object? _, FileSystemEventArgs __)
+        void Trigger(object? _, FileSystemEventArgs? __)
         {
             debounce ??= new Timer(_ =>
             {
@@ -65,11 +61,29 @@ public static class SingleInstance
             }, null, Timeout.Infinite, Timeout.Infinite);
             debounce.Change(200, Timeout.Infinite);
         }
-        watcher.Created += Trigger;
-        watcher.Changed += Trigger;
-        watcher.EnableRaisingEvents = true;
-        if (File.Exists(ShowFlagPath)) Trigger(null, null!); // left while we were not watching
-        return new Scope(watcher, () => debounce?.Dispose());
+
+        FileSystemWatcher? watcher = null;
+        Timer? poll = null;
+        try
+        {
+            watcher = new FileSystemWatcher(Dir, ShowName)
+            {
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime,
+            };
+            watcher.Created += Trigger;
+            watcher.Changed += Trigger;
+            watcher.EnableRaisingEvents = true;
+        }
+        catch (Exception)
+        {
+            // The desktop has no file watch left to give (the limit on them is per user and small, and
+            // editors and launchers use many): the app must still start, and looks for the flag itself.
+            watcher?.Dispose();
+            watcher = null;
+            poll = new Timer(_ => { if (File.Exists(ShowFlagPath)) Trigger(null, null); }, null, 1000, 1000);
+        }
+        if (File.Exists(ShowFlagPath)) Trigger(null, null); // left while we were not watching
+        return new Scope(watcher, () => { poll?.Dispose(); debounce?.Dispose(); });
     }
 
     private static string DefaultDir()
@@ -81,9 +95,9 @@ public static class SingleInstance
 
     private sealed class Scope : IDisposable
     {
-        private readonly FileSystemWatcher _w;
+        private readonly FileSystemWatcher? _w;
         private readonly Action _also;
-        public Scope(FileSystemWatcher w, Action also) { _w = w; _also = also; }
-        public void Dispose() { _w.Dispose(); _also(); }
+        public Scope(FileSystemWatcher? w, Action also) { _w = w; _also = also; }
+        public void Dispose() { _w?.Dispose(); _also(); }
     }
 }

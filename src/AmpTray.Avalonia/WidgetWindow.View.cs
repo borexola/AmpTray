@@ -27,8 +27,10 @@ public sealed class PanelWindow : Window
         MinWidth = Settings.MinWindowWidth;
         MinHeight = Settings.MinWindowHeight;
         WindowStartupLocation = WindowStartupLocation.Manual;
-        this[!BackgroundProperty] = new DynamicResourceExtension("PanelSolidBrush");
+        _solid = Bind(BackgroundProperty, this.GetResourceObservable("PanelSolidBrush"));
         this[!ForegroundProperty] = new DynamicResourceExtension("TextPrimary");
+        // Only used in full screen with an opacity below 100 %: until then the background above covers everything.
+        TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         try
         {
             using var icon = AssetLoader.Open(new Uri("avares://amptray/Assets/app.png"));
@@ -38,6 +40,22 @@ public sealed class PanelWindow : Window
         {
             // No icon in the task bar, nothing else.
         }
+    }
+
+    private bool _seeThrough;
+    private IDisposable? _solid;
+
+    /// <summary>The window's own background is dropped, so only the panel's (translucent) one is between the readouts and the desktop.</summary>
+    public void SetSeeThrough(bool on)
+    {
+        if (on == _seeThrough) return;
+        _seeThrough = on;
+        // The binding has to go, not just be covered by a value: it would put the solid colour back
+        // the next time the theme's brushes are refreshed, which every change of opacity does.
+        _solid?.Dispose();
+        _solid = null;
+        if (on) Background = Brushes.Transparent;
+        else _solid = Bind(BackgroundProperty, this.GetResourceObservable("PanelSolidBrush"));
     }
 
     protected override void OnClosing(WindowClosingEventArgs e)
@@ -50,6 +68,29 @@ public sealed class PanelWindow : Window
             HiddenByUser?.Invoke();
         }
         base.OnClosing(e);
+    }
+}
+
+/// <summary>
+/// Keys go to the one element that holds the keyboard, and that is one for the whole app, not one
+/// per window: a window that is clicked where nothing takes the keyboard would leave it in the
+/// window used before, and its own keys (F11, Esc) would act there. A window set up here takes the
+/// keyboard itself when it comes to the front or is clicked and nothing in it has it.
+/// </summary>
+internal static class KeyboardHome
+{
+    public static void Attach(Window window)
+    {
+        window.Focusable = true;
+        window.FocusAdorner = null;
+        void Take()
+        {
+            if (!window.IsVisible) return;
+            if (window.FocusManager?.GetFocusedElement() is Visual v && ReferenceEquals(TopLevel.GetTopLevel(v), window)) return;
+            window.Focus();
+        }
+        window.Activated += (_, _) => Dispatcher.UIThread.Post(Take, DispatcherPriority.Input);
+        window.AddHandler(InputElement.PointerPressedEvent, (_, _) => Dispatcher.UIThread.Post(Take, DispatcherPriority.Input), global::Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
     }
 }
 
@@ -93,6 +134,9 @@ public partial class WidgetWindow
     public Placement Saved { get; set; } = new(null, null, null, null, 960, 540, false);
 
     private bool InWindow => _view != ViewModes.Widget;
+
+    /// <summary>The full-screen view, once its window really covers a screen (not while it waits in a window for its screen).</summary>
+    private bool CoversScreen => _view == ViewModes.FullScreen && _host is { WindowState: WindowState.FullScreen };
 
     /// <summary>The window the content is in right now.</summary>
     public Window Surface => InWindow && _host != null ? _host : this;
@@ -163,6 +207,7 @@ public partial class WidgetWindow
             return;
         }
         ApplyWindowState();
+        RefreshAlpha();
     }
 
     /// <summary>Shows the widget or the window, whichever the view is, where it was left.</summary>
@@ -245,7 +290,6 @@ public partial class WidgetWindow
         Body.Fill = true;
         foreach (var s in Sections) s.Children[0].IsVisible = false; // the layout draws its own lines between panels
         SetHover(false);
-        ApplyAlpha(1);
         ApplyContentShift();
     }
 
@@ -274,13 +318,13 @@ public partial class WidgetWindow
         foreach (var s in Sections) s.Children[0].IsVisible = true;
         Root.Children.Add(Panel);
         SetHover(false);
-        ApplyAlpha(_baseOpacity);
     }
 
     private PanelWindow CreateHost()
     {
         var host = new PanelWindow { FontFamily = FontFamily, FontSize = FontSize, Topmost = _topmost };
         TextElement.SetFontFeatures(host, TextElement.GetFontFeatures(this));
+        KeyboardHome.Attach(host); // F11 and Esc, also when Settings was used last
 
         host.PointerEntered += (_, e) => { _hostPointer = e.GetPosition(host); HostPointerMoved(); };
         host.PointerMoved += (_, e) =>
@@ -469,6 +513,7 @@ public partial class WidgetWindow
     /// <summary>The window manager (or its shortcut) changed the state: follow it, so the view and the window agree.</summary>
     private void OnWindowStateChanged()
     {
+        RefreshAlpha(); // see-through only while it covers a screen
         // A hidden window is taken out of full screen (and out of maximized) by the desktop: that is not the user leaving it.
         if (_host is not PanelWindow host || !InWindow || !host.IsVisible) return;
         if (Environment.TickCount64 >= _ownStateUntil)
@@ -539,7 +584,7 @@ public partial class WidgetWindow
     {
         _hover = on;
         HeaderButtons.IsVisible = on;
-        ApplyAlpha(on && _opaqueOnHover ? 1 : _baseOpacity);
+        ApplyAlpha(on && _opaqueOnHover ? 1 : RestOpacity);
         UpdateDim();
     }
 }

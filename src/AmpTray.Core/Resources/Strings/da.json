@@ -337,6 +337,7 @@
   "Where it is": "Hvor den er",
   "A window or a full screen starts the way it was left.": "Et vindue eller en fuld skærm starter, som det blev efterladt.",
   "Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown.": "Vindue er et almindeligt vindue: tilpas størrelsen, maksimer det eller fastgør det til en side af skærmen, så omarrangeres og skaleres panelerne, så de passer. Fuld skærm fylder én skærm, til et sensorpanel eller en ekstra skærm. F11 slår fuld skærm til og fra, og Esc forlader den. Paneler og Layout bestemmer, hvad der vises.",
-  "Lock (click-through) and Opacity apply to the floating widget only.": "Lås (klik går igennem) og Gennemsigtighed gælder kun for den flydende widget.",
-  "Opacity applies to the floating widget only.": "Gennemsigtighed gælder kun for den flydende widget."
+  "Full screen opacity": "Gennemsigtighed i fuld skærm",
+  "Below 100 % the desktop behind a full-screen panel shows through. A window with a title bar is always solid.": "Under 100 % kan skrivebordet bag et panel i fuld skærm ses igennem. Et vindue med titellinje er altid uigennemsigtigt.",
+  "Lock (click-through) applies to the floating widget only.": "Lås (klik går igennem) gælder kun for den flydende widget."
 }

@@ -10,26 +10,31 @@ public class SettingsNormalizeTests
     [Fact]
     public void Out_of_range_values_are_clamped()
     {
-        var s = Settings.Normalize(new Settings { PollMs = 50, GraphWindowSeconds = 5, Opacity = 0.001, AlarmVolume = 0, GpuIndex = -2, LogIntervalSeconds = -9 });
+        var s = Settings.Normalize(new Settings { PollMs = 50, GraphWindowSeconds = 5, Opacity = 0.001, FullScreenOpacity = -3, AlarmVolume = 0, GpuIndex = -2, LogIntervalSeconds = -9 });
         Assert.Equal(250, s.PollMs);
         Assert.Equal(30, s.GraphWindowSeconds);
         Assert.Equal(Settings.MinOpacity, s.Opacity);
+        Assert.Equal(Settings.MinOpacity, s.FullScreenOpacity);
         Assert.Equal(5, s.AlarmVolume);
         Assert.Equal(0, s.GpuIndex);
         Assert.Equal(0, s.LogIntervalSeconds);
 
-        var big = Settings.Normalize(new Settings { PollMs = 99_999, GraphWindowSeconds = 99_999, Opacity = 7, AlarmVolume = 500 });
+        var big = Settings.Normalize(new Settings { PollMs = 99_999, GraphWindowSeconds = 99_999, Opacity = 7, FullScreenOpacity = 7, AlarmVolume = 500 });
         Assert.Equal(5000, big.PollMs);
         Assert.Equal((int)PowerHistory.MaxAge.TotalSeconds, big.GraphWindowSeconds);
         Assert.Equal(1.0, big.Opacity);
+        Assert.Equal(1.0, big.FullScreenOpacity);
         Assert.Equal(100, big.AlarmVolume);
     }
 
     [Fact]
     public void Non_finite_opacity_and_missing_objects_fall_back()
     {
-        var s = Settings.Normalize(new Settings { Opacity = double.NaN, CustomColors = null!, Shutdown = null!, LogFolder = "  " });
+        var s = Settings.Normalize(new Settings { Opacity = double.NaN, FullScreenOpacity = double.NaN, CustomColors = null!, Shutdown = null!, LogFolder = "  " });
         Assert.Equal(1.0, s.Opacity);
+        Assert.Equal(1.0, s.FullScreenOpacity);
+        // A full screen stays solid until its own slider is moved, whatever the widget's opacity is.
+        Assert.Equal(1.0, new Settings { Opacity = 0.3 }.FullScreenOpacity);
         Assert.NotNull(s.CustomColors);
         Assert.NotNull(s.Shutdown);
         Assert.Equal(Settings.DefaultLogFolder, s.LogFolder);
