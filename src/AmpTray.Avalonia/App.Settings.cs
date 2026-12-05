@@ -27,7 +27,7 @@ public partial class App : ISettingsHost
     public void PreviewOpacity() => ApplyOpacity();
 
     private void ApplyOpacity() =>
-        _window?.SetOpacity(Math.Clamp(_settings.Opacity, Settings.MinOpacity, 1.0), Math.Clamp(_settings.FullScreenOpacity, Settings.MinOpacity, 1.0), _settings.OpaqueOnHover);
+        _window?.SetOpacity(Math.Clamp(_settings.Opacity, Settings.MinOpacity, 1.0), _settings.OpaqueOnHover);
 
     /// <summary>Turns the systemd service on or off through pkexec (password prompt).</summary>
     public bool SetServiceInstalled(bool on)

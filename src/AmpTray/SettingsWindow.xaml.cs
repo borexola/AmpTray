@@ -349,8 +349,6 @@ public partial class SettingsWindow : Window
             if (_s.FullScreenMonitor.Length > 0 && options.All(o => o.Item2 != _s.FullScreenMonitor)) options.Add((_s.FullScreenMonitor, _s.FullScreenMonitor));
             Segmented(Loc.T("Full screen on"), options.ToArray(), () => _s.FullScreenMonitor, v => _s.FullScreenMonitor = v);
         }
-        OpacityRow(Loc.T("Full screen opacity"), () => _s.FullScreenOpacity, v => _s.FullScreenOpacity = v,
-            Loc.T("Below 100 % the desktop behind a full-screen panel shows through. A window with a title bar is always solid."));
         Note(Loc.T("Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown.") + " " +
              Loc.T("Lock (click-through) applies to the floating widget only."));
 
@@ -360,6 +358,7 @@ public partial class SettingsWindow : Window
         Toggle(Loc.T("Lock (click-through)"), Loc.T("Clicks pass through the widget. Unlock from the tray menu."),
             () => _s.ClickThrough, v => _s.ClickThrough = v);
         OpacityRow(Loc.T("Opacity"), () => _s.Opacity, v => _s.Opacity = v,
+            Loc.T("Applies to the floating widget and to full screen, where the desktop shows through behind the panels. A window with a title bar is always solid.") + " " +
             Loc.T("At very low values the widget is easy to lose; it still responds to the mouse unless click-through is on."));
         Toggle(Loc.T("Opaque on hover"), Loc.T("Fade back to full opacity while the mouse is over the widget"),
             () => _s.OpaqueOnHover, v => _s.OpaqueOnHover = v);
