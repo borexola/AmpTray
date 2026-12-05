@@ -294,6 +294,7 @@ public partial class App : Application
             _window?.ShowDisconnected(null);
             // Device rules lose their data and reset; a GPU rule keeps timing.
             EvaluateShutdown(deviceFresh: false, gpuFresh: false);
+            UpdateAlerts(deviceFresh: false, gpuFresh: false);
             UpdateTray(force: true);
         }
     }
@@ -327,6 +328,7 @@ public partial class App : Application
         }
         _window?.ShowGpu(g, _gpuStats);
         EvaluateShutdown(deviceFresh: false, gpuFresh: g != null);
+        UpdateAlerts(deviceFresh: false, gpuFresh: g != null);
         UpdateTray();
     }
 

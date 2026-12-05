@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
@@ -45,8 +46,10 @@ public partial class App : System.Windows.Application, ISettingsHost
     private string? _port;
     private SensorSnapshot? _last;
     private GpuSnapshot? _lastGpu;
-    private ushort _lastFaultStatus;
-    private ushort _ackMask;
+    private readonly AlertTracker _alerts = new();
+    private readonly AlertMonitor _customAlerts = new();
+    private IReadOnlyList<ActiveAlert> _raised = Array.Empty<ActiveAlert>();
+    private ushort _faultStatus;
     private bool _alerting, _testing;
     private bool _canClear, _clearSent;
     private string _alertMessage = "";
@@ -260,6 +263,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     {
         bool hadSomething = _pending.Count > 0 || _countdown != null;
         _shutdown.Reset();
+        _customAlerts.Reset(); // time spent asleep counts for an alert no more than for a shutdown
         _pending = Array.Empty<PendingRule>();
         _window?.ShowShutdownPending(null, 0);
         _countdown?.Abort();
@@ -492,6 +496,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         if (_poller != null) _poller.IntervalMs = s.PollMs;
         if (_fpsTimer != null) _fpsTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(250, s.PollMs)); // FPS updates at the same rate
         _shutdown.MaxGap = TimeSpan.FromSeconds(Math.Max(10, s.PollMs * 4 / 1000.0));
+        _customAlerts.MaxGap = _shutdown.MaxGap;
         if (_gpu != null)
         {
             _gpu.IntervalMs = s.PollMs;
@@ -611,6 +616,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             _window?.ShowDisconnected(null);
             // Device rules lose their data and reset; a GPU rule keeps timing.
             EvaluateShutdown(deviceFresh: false, gpuFresh: false);
+            UpdateAlerts(deviceFresh: false, gpuFresh: false);
             UpdateTray(force: true);
         }
     }
@@ -665,6 +671,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         }
         _window?.ShowGpu(g, _gpuStats);
         EvaluateShutdown(deviceFresh: false, gpuFresh: g != null);
+        UpdateAlerts(deviceFresh: false, gpuFresh: g != null);
         UpdateTray();
     }
 
@@ -845,27 +852,58 @@ public partial class App : System.Windows.Application, ISettingsHost
             RefreshMenu(); // the tray's "Clear device faults" entry follows the device
         }
 
-        ushort active = s.FaultStatus;
-        ushort fresh = (ushort)(active & ~_lastFaultStatus);
-        _lastFaultStatus = active;
+        _faultStatus = s.FaultStatus;
+        UpdateAlerts(deviceFresh: true, gpuFresh: false);
+    }
 
-        // A fault that clears and comes back should alert again.
-        _ackMask &= active;
+    /// <summary>
+    /// Brings the alert up to date with the device's faults and the user's own rules. Called for every
+    /// reading of the device or the GPU, and when the device goes away.
+    /// </summary>
+    private void UpdateAlerts(bool deviceFresh, bool gpuFresh)
+    {
+        var now = DateTime.Now;
+        // A GPU reading older than a few polls is stale (driver hiccup); don't let it keep an alert alive.
+        var gpu = _lastGpu != null && (now - _lastGpu.Timestamp).TotalSeconds < 10 ? _lastGpu : null;
+        var before = _raised;
+        _raised = _customAlerts.Evaluate(_last, gpu, now, _settings.CustomAlerts, deviceFresh, gpuFresh);
+        _window?.SetAlertedTemps(AlertMonitor.AlertedTemps(_raised, _settings.CustomAlerts, _last));
 
+        // A fault stays what it was while the device is away: it has not been seen to clear.
+        ushort active = _faultStatus;
+        var keys = SensorSnapshot.Decode(active).Select(AlertTracker.FaultKey).Concat(_raised.Select(a => AlertTracker.RuleKey(a.Id))).ToList();
+        var change = _alerts.Update(keys);
+
+        ushort fresh = 0;
+        foreach (var f in SensorSnapshot.Decode(active))
+            if (change.Fresh.Contains(AlertTracker.FaultKey(f))) fresh |= (ushort)(1 << (int)f);
         if (fresh != 0) AppLog.Warn("fault", "raised", "Fault reported: " + Names(fresh), ("status", $"0x{active:X4}"));
         else if (active == 0 && _lastLoggedFaults != 0) AppLog.Info("fault", "cleared", "All faults cleared");
         _lastLoggedFaults = active;
         if (fresh != 0 && _settings.Notify && _tray != null)
             _tray.ShowBalloonTip(5000, Loc.T("WireView fault"), Names(fresh), Forms.ToolTipIcon.Warning);
 
+        foreach (var a in _raised.Where(a => change.Fresh.Contains(AlertTracker.RuleKey(a.Id))))
+        {
+            AppLog.Warn("alert", "raised", "Custom alert: " + a.Text, ("reading", a.Detail));
+            if (_settings.Notify && _tray != null)
+                _tray.ShowBalloonTip(5000, Loc.T("AmpTray alert"), $"{a.Text} ({a.Detail})", Forms.ToolTipIcon.Warning);
+        }
+        foreach (var a in before.Where(b => _raised.All(r => r.Id != b.Id)))
+            AppLog.Info("alert", "cleared", "Custom alert over: " + a.Text);
+
         if (_testing) return;
 
-        ushort unacknowledged = (ushort)(active & ~_ackMask);
-        if (unacknowledged != 0)
+        if (change.Unacknowledged)
         {
-            string message = Names(active);
+            string message = AlertMessage(active);
             if (!_alerting) StartAlert(message, raise: true);
-            else if (message != _alertMessage) { _alertMessage = message; _window?.ShowAlert(message, _settings.FlashWidget); }
+            else if (message != _alertMessage)
+            {
+                _alertMessage = message;
+                _window?.ShowAlert(message, _settings.FlashWidget);
+                _alert.SetMessage(AlertTitle, message);
+            }
         }
         else if (_alerting)
         {
@@ -873,13 +911,20 @@ public partial class App : System.Windows.Application, ISettingsHost
         }
     }
 
+    /// <summary>Everything that is alerting: the faults, then the user's own alerts.</summary>
+    private string AlertMessage(ushort faults) =>
+        string.Join(", ", SensorSnapshot.Decode(faults).Select(SensorSnapshot.Describe).Concat(_raised.Select(a => a.Text)));
+
+    /// <summary>What the screen flash is headed: a device fault (or the test of one), or only the user's own alerts.</summary>
+    private string AlertTitle => _testing || _faultStatus != 0 || _raised.Count == 0 ? Loc.T("WIREVIEW FAULT") : Loc.T("ALERT");
+
     private void StartAlert(string message, bool raise)
     {
         _alerting = true;
         _alertMessage = message;
         _window?.HideAlert();
         _window?.ShowAlert(message, _settings.FlashWidget);
-        _alert.Start(message, _settings.FlashScreen, _settings.SoundAlarm, _settings.AlarmVolume);
+        _alert.Start(AlertTitle, message, _settings.FlashScreen, _settings.SoundAlarm, _settings.AlarmVolume);
         // Screen flash, alarm and notification work with the widget hidden (tray only);
         // this option additionally un-hides and raises the widget.
         if (raise && _settings.BringToFront && _window != null)
@@ -904,8 +949,8 @@ public partial class App : System.Windows.Application, ISettingsHost
 
     private void Acknowledge()
     {
-        _ackMask = _last?.FaultStatus ?? 0;
-        if (_alerting) AppLog.Info("fault", "acknowledged", "Fault alert acknowledged");
+        _alerts.Acknowledge();
+        if (_alerting) AppLog.Info("fault", "acknowledged", "Alert acknowledged");
         StopAlert();
     }
 

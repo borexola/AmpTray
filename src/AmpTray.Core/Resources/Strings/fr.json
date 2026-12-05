@@ -339,5 +339,20 @@
   "Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown.": "Fenêtre est une fenêtre ordinaire : redimensionnez-la, agrandissez-la ou ancrez-la sur un côté de l'écran, et les panneaux se réorganisent et s'ajustent à sa taille. Plein écran remplit un écran, pour un écran de capteurs ou un moniteur secondaire. F11 active et désactive le plein écran et Échap le quitte. Panneaux et Disposition choisissent ce qui est affiché.",
   "Full screen opacity": "Opacité en plein écran",
   "Below 100 % the desktop behind a full-screen panel shows through. A window with a title bar is always solid.": "En dessous de 100 %, le bureau situé derrière un panneau en plein écran reste visible par transparence. Une fenêtre avec barre de titre est toujours opaque.",
-  "Lock (click-through) applies to the floating widget only.": "Verrouiller (clics traversants) ne s'applique qu'au widget flottant."
+  "Lock (click-through) applies to the floating widget only.": "Verrouiller (clics traversants) ne s'applique qu'au widget flottant.",
+  "Custom alerts": "Alertes personnalisées",
+  "Your own limits. An alert starts when a reading stays at or beyond its limit, and flashes, sounds and notifies like a fault.": "Vos propres limites. Une alerte se déclenche quand une mesure reste à sa limite ou au-delà, puis clignote, sonne et notifie comme un défaut.",
+  "Add alert": "Ajouter une alerte",
+  "Checked while the widget is running. A probe that is not plugged in never raises an alert.": "Vérifiées tant que le widget est en cours d'exécution. Une sonde non branchée ne déclenche jamais d'alerte.",
+  "Remove": "Supprimer",
+  "Name (optional)": "Nom (facultatif)",
+  "at or below": "au plus",
+  "for": "pendant",
+  "NVIDIA only.": "NVIDIA uniquement.",
+  "AmpTray alert": "Alerte AmpTray",
+  "ALERT": "ALERTE",
+  "Highest wire current": "Courant de fil le plus élevé",
+  "Wire spread": "Écart entre fils",
+  "Lowest wire voltage": "Tension de fil la plus basse",
+  "GPU power": "Puissance du GPU"
 }

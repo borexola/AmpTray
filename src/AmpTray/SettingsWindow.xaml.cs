@@ -218,6 +218,118 @@ public partial class SettingsWindow : Window
         test.Click += (_, _) => _host.TestAlert();
         Page.Children.Add(test);
         Note(Loc.T("Uses your current settings. Nothing is sent to the device."));
+
+        BuildCustomAlerts();
+    }
+
+    /// <summary>The user's own alerts: a card for each, added at the bottom and removed in place so the page stays where it is.</summary>
+    private void BuildCustomAlerts()
+    {
+        Header(Loc.T("Custom alerts"),
+            Loc.T("Your own limits. An alert starts when a reading stays at or beyond its limit, and flashes, sounds and notifies like a fault."));
+        var list = new StackPanel();
+        Page.Children.Add(list);
+        var add = new Button { Content = Loc.T("Add alert"), Style = Res("PillButton"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 12, 0, 0), Padding = new Thickness(14, 6, 14, 7) };
+        void Refresh() => add.IsEnabled = _s.CustomAlerts.Count < AlertRule.MaxRules;
+        foreach (var rule in _s.CustomAlerts) list.Children.Add(AlertCard(rule, list, Refresh));
+        add.Click += (_, _) =>
+        {
+            if (_s.CustomAlerts.Count >= AlertRule.MaxRules) return;
+            var rule = new AlertRule();
+            _s.CustomAlerts.Add(rule);
+            list.Children.Add(AlertCard(rule, list, Refresh));
+            Refresh();
+            Changed();
+        };
+        Page.Children.Add(add);
+        Refresh();
+        Note(Loc.T("Checked while the widget is running. A probe that is not plugged in never raises an alert."));
+    }
+
+    private Border AlertCard(AlertRule rule, Panel list, Action refresh)
+    {
+        var title = new TextBlock { Text = rule.Describe(), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+        var details = new StackPanel { Opacity = rule.Enabled ? 1 : 0.45 };
+        var body = new StackPanel();
+        var card = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 8, 12, 10), Margin = new Thickness(0, 10, 0, 0), Child = body };
+        card.SetResourceReference(Border.BackgroundProperty, "HoverBrush");
+        void Update()
+        {
+            title.Text = rule.Describe();
+            Changed();
+        }
+
+        var enabled = Switch(rule.Enabled, title);
+        enabled.Click += (_, _) =>
+        {
+            rule.Enabled = enabled.IsChecked == true;
+            details.Opacity = rule.Enabled ? 1 : 0.45;
+            Changed();
+        };
+        var remove = new Button { Content = Loc.T("Remove"), Style = Res("PillButton"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(14, 6, 14, 7) };
+        remove.Click += (_, _) =>
+        {
+            _s.CustomAlerts.Remove(rule);
+            list.Children.Remove(card);
+            refresh();
+            Changed();
+        };
+        DockPanel.SetDock(remove, Dock.Right);
+        var head = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+        head.Children.Add(remove);
+        head.Children.Add(enabled);
+        body.Children.Add(head);
+        body.Children.Add(details);
+
+        var name = new TextBox { Text = rule.Name, Style = Res("Field"), Width = 230, MaxLength = AlertRule.MaxNameLength };
+        void CommitName()
+        {
+            string text = name.Text.Trim();
+            if (text == rule.Name) return;
+            rule.Name = text;
+            Update();
+        }
+        name.LostFocus += (_, _) => CommitName();
+        name.KeyDown += (_, e) => { if (e.Key == Key.Enter) CommitName(); };
+        _pendingCommits.Add(CommitName);
+        details.Children.Add(Sentence(Loc.T("Name (optional)"), name));
+
+        // The limit's row is built again for another reading: its unit and range change.
+        var limit = new StackPanel();
+        void BuildLimit()
+        {
+            limit.Children.Clear();
+            if (AlertReading.Find(rule.Reading) is not { } reading) return;
+            string direction = Guid.NewGuid().ToString();
+            var above = new RadioButton { Content = Loc.T("at or above"), GroupName = direction, Style = Res("Segment"), IsChecked = !rule.Below };
+            var below = new RadioButton { Content = Loc.T("at or below"), GroupName = direction, Style = Res("Segment"), IsChecked = rule.Below };
+            above.Click += (_, _) => { rule.Below = false; Update(); };
+            below.Click += (_, _) => { rule.Below = true; Update(); };
+            limit.Children.Add(Sentence(above, below,
+                Number(rule.Value, reading.Min, reading.Max, v => { rule.Value = v; title.Text = rule.Describe(); }, reading.Format),
+                reading.Unit, Loc.T("for"),
+                Number(rule.Seconds, 0, AlertRule.MaxSeconds, v => rule.Seconds = v, "0.#"), "s"));
+            if (reading.Gpu) RuleNote(limit, Loc.T("NVIDIA only."));
+        }
+
+        var readings = new WrapPanel { Margin = new Thickness(0, 6, 0, 4) };
+        string group = Guid.NewGuid().ToString();
+        foreach (var reading in AlertReading.All)
+        {
+            var rb = new RadioButton { Content = reading.Label, GroupName = group, Style = Res("Segment"), IsChecked = rule.Reading == reading.Key };
+            rb.Click += (_, _) =>
+            {
+                if (rule.Reading == reading.Key) return;
+                rule.SetReading(reading.Key);
+                BuildLimit();
+                Update();
+            };
+            readings.Children.Add(rb);
+        }
+        details.Children.Add(readings);
+        details.Children.Add(limit);
+        BuildLimit();
+        return card;
     }
 
     private void BuildLoggingPage()

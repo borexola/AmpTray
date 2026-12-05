@@ -339,5 +339,20 @@
   "Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown.": "Okno to zwykłe okno: zmieniaj jego rozmiar, maksymalizuj je lub przyciągaj do boku ekranu, a panele przestawią się i przeskalują, aby się zmieścić. Pełny ekran wypełnia jeden ekran, na przykład panel czujników lub dodatkowy monitor. F11 włącza i wyłącza pełny ekran, a Esc go zamyka. Panele i Układ określają, co jest wyświetlane.",
   "Full screen opacity": "Przezroczystość na pełnym ekranie",
   "Below 100 % the desktop behind a full-screen panel shows through. A window with a title bar is always solid.": "Poniżej 100 % przez panel na pełnym ekranie widać znajdujący się za nim pulpit. Okno z paskiem tytułu jest zawsze nieprzezroczyste.",
-  "Lock (click-through) applies to the floating widget only.": "Zablokuj (kliknięcia przechodzą) dotyczy tylko pływającego widżetu."
+  "Lock (click-through) applies to the floating widget only.": "Zablokuj (kliknięcia przechodzą) dotyczy tylko pływającego widżetu.",
+  "Custom alerts": "Własne alarmy",
+  "Your own limits. An alert starts when a reading stays at or beyond its limit, and flashes, sounds and notifies like a fault.": "Twoje własne limity. Alarm uruchamia się, gdy odczyt utrzymuje się na limicie lub poza nim, i miga, dźwięczy oraz powiadamia tak jak usterka.",
+  "Add alert": "Dodaj alarm",
+  "Checked while the widget is running. A probe that is not plugged in never raises an alert.": "Sprawdzane, gdy widżet jest uruchomiony. Niepodłączona sonda nigdy nie wywoła alarmu.",
+  "Remove": "Usuń",
+  "Name (optional)": "Nazwa (opcjonalnie)",
+  "at or below": "co najwyżej",
+  "for": "przez",
+  "NVIDIA only.": "Tylko NVIDIA.",
+  "AmpTray alert": "Alarm AmpTray",
+  "ALERT": "ALARM",
+  "Highest wire current": "Najwyższy prąd przewodu",
+  "Wire spread": "Rozrzut między przewodami",
+  "Lowest wire voltage": "Najniższe napięcie przewodu",
+  "GPU power": "Moc GPU"
 }

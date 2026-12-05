@@ -15,7 +15,7 @@ An unofficial desktop widget and tray icon for the Thermal Grizzly WireView Pro 
 - A live power graph with the cable reading and the driver's GPU board power on one chart
 - Board power split between the 12V-2x6 cable and the PCIe slot, and session peaks and energy
 
-Also: CSV logging, a full-screen alarm on faults, auto-shutdown on your own thresholds, seven themes, English, French, Danish and Polish, and an update banner when a new release is out.
+Also: CSV logging, a full-screen alarm on faults, alerts on your own limits, auto-shutdown on your own thresholds, seven themes, English, French, Danish and Polish, and an update banner when a new release is out.
 
 ## The device is never written to
 
@@ -53,6 +53,17 @@ All are self-contained (no .NET install needed); the Windows builds need Windows
 ## Fault alerts
 
 On an active device fault every monitor gets a pulsing red frame (Windows), the widget flashes, a two-tone alarm loops and a desktop notification appears. Works with the widget hidden in the tray. Press **Acknowledge** to stop it; a different new fault alerts again. A fault marked **logged** is latched on the device: it stays there after its cause is gone, until the device is power-cycled or you clear it from the widget. Clearing is off by default: under Settings → Window → Device access, accept the risk and turn on **Allow clearing device faults**. From then on a **Clear** button appears in the Faults panel (and *Clear device faults* in the tray menu) whenever the device reports a fault. Clear resets the device's active and logged faults; one whose cause is still present is raised again at once. It never gets in the way of the device's own protection: while a fault that the device is set to power the PC off for (its soft or hard power action) is active, Clear sends nothing and tells you which fault that is. If the device's settings cannot be read, nothing is cleared either.
+
+### Custom alerts
+
+Settings → Alerts → **Custom alerts** raises the same alert on a limit of your own, for example an external probe on the GPU side of the cable above 70 °C. **Add alert**, then pick:
+
+- the reading: one of the four temperature sensors (IN, OUT, TS1, TS2) or any of them, the highest wire current, the spread between the wires, the lowest wire voltage, total power, or the GPU's temperature or power (NVIDIA);
+- **at or above** or **at or below**, and the limit;
+- for how many seconds the reading has to stay there before the alert starts (0 to 3600);
+- optionally a name, which is what the alert then says: `GPU connector: TS1 ≥ 70 °C`.
+
+A custom alert flashes, sounds and notifies with the options of the Alerts page, and the sensor it is about turns red on the widget. Acknowledge stops it; it alerts again once the reading has been back within the limit for 10 seconds and then passes it again. Up to 12 alerts, each with its own switch. They are checked by the widget, so they need it running (hidden in the tray is fine); the background service does not raise them. A probe that is not plugged in never raises one, and nothing is ever sent to the device.
 
 ## Auto shutdown (off by default)
 

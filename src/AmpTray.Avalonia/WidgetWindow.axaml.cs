@@ -604,7 +604,7 @@ public partial class WidgetWindow : Window
                 continue;
             }
             t.Value.Text = $"{temps[i]:0.0}°";
-            Ref(t.Value, TextBlock.ForegroundProperty, TempLevel(temps[i]) ?? "TextPrimary");
+            Ref(t.Value, TextBlock.ForegroundProperty, _alertedTemps[i] ? Levels.Crit : TempLevel(temps[i]) ?? "TextPrimary");
             t.Max.Text = double.IsNaN(stats.TempMaxC[i]) ? "" : Loc.F("max {0}°", stats.TempMaxC[i].ToString("0.0"));
         }
     }
@@ -697,6 +697,11 @@ public partial class WidgetWindow : Window
     public static double WireLimitA(SensorSnapshot s) => Levels.WireLimitA(s);
     public static string WireLevel(double amps, double limitA) => Levels.WireLevel(amps, limitA);
     private static string? TempLevel(double c) => Levels.TempLevel(c);
+
+    private bool[] _alertedTemps = new bool[4];
+
+    /// <summary>The temperature cells (IN, OUT, TS1, TS2) one of the user's alerts is raised for: shown in the alert colour from the next reading on.</summary>
+    public void SetAlertedTemps(bool[] alerted) => _alertedTemps = alerted;
     private static string FormatEnergy(double wh) => Readouts.FormatEnergy(wh);
 
     // ===== Layout construction =====
