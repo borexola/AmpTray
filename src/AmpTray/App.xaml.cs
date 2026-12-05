@@ -477,7 +477,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             _settingsWindow.SyncFromSettings();
         }
         _window.SetClickThrough(s.ClickThrough);
-        _window.SetOpacity(Math.Clamp(s.Opacity, Settings.MinOpacity, 1.0), s.OpaqueOnHover);
+        ApplyOpacity();
         _window.SetScreenCare(s.PixelShift, s.DimWhenIdle);
         // Panel choices apply to the compact view; expanded always shows everything.
         if (s.Expanded) _window.SetPanels(true, true, true, true, true);
@@ -534,8 +534,10 @@ public partial class App : System.Windows.Application, ISettingsHost
     }
 
     /// <summary>Live preview while the opacity slider is being dragged; the value is saved by ApplySettings afterwards.</summary>
-    public void PreviewOpacity(double opacity) =>
-        _window?.SetOpacity(Math.Clamp(opacity, Settings.MinOpacity, 1.0), _settings.OpaqueOnHover);
+    public void PreviewOpacity() => ApplyOpacity();
+
+    private void ApplyOpacity() =>
+        _window?.SetOpacity(Math.Clamp(_settings.Opacity, Settings.MinOpacity, 1.0), Math.Clamp(_settings.FullScreenOpacity, Settings.MinOpacity, 1.0), _settings.OpaqueOnHover);
 
     public bool StartupEnabled
     {

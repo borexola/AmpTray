@@ -64,6 +64,34 @@ public sealed class PanelWindow : Window
         base.OnSourceInitialized(e);
         (PresentationSource.FromVisual(this) as HwndSource)?.AddHook(WatchClose);
         ApplyTitleBarTheme();
+        ApplySeeThrough();
+    }
+
+    private bool _seeThrough;
+
+    /// <summary>
+    /// The window's own background is dropped, so only the panel's (translucent) one is between the
+    /// readouts and the desktop. Only for the borderless full-screen window: with a title bar the
+    /// frame would show through instead of the desktop.
+    /// </summary>
+    public void SetSeeThrough(bool on)
+    {
+        if (on == _seeThrough) return;
+        _seeThrough = on;
+        if (on) Background = Brushes.Transparent;
+        else SetResourceReference(BackgroundProperty, "PanelSolidBrush");
+        // ClearType needs an opaque background behind the glyphs (see WidgetWindow.ApplyAlpha).
+        TextOptions.SetTextRenderingMode(this, on ? TextRenderingMode.Grayscale : TextRenderingMode.Auto);
+        ApplySeeThrough();
+    }
+
+    /// <summary>The same per-pixel transparency as the floating widget: a surface with alpha under a frame that covers the client area.</summary>
+    private void ApplySeeThrough()
+    {
+        if (PresentationSource.FromVisual(this) is not HwndSource source || source.CompositionTarget == null) return;
+        var solid = TryFindResource("PanelSolidBrush") is SolidColorBrush b ? b.Color : Colors.Black;
+        source.CompositionTarget.BackgroundColor = _seeThrough ? Colors.Transparent : solid;
+        Native.ExtendFrameIntoClientArea(source.Handle, _seeThrough);
     }
 
     /// <summary>
@@ -196,6 +224,9 @@ public partial class WidgetWindow
     public Placement Saved { get; set; } = new(null, null, 960, 540, false);
 
     private bool InWindow => _view != ViewModes.Widget;
+
+    /// <summary>The full-screen view, once its window really covers a screen (not while it waits in a window for its screen).</summary>
+    private bool CoversScreen => _view == ViewModes.FullScreen && _host is { IsFullScreen: true };
 
     /// <summary>The window the app's own dialogs belong to while the content is shown in it, so they open in front of it and stay there.</summary>
     public Window? DialogOwner => InWindow && _host is { IsVisible: true } h ? h : null;
@@ -344,7 +375,6 @@ public partial class WidgetWindow
         Body.Fill = true;
         foreach (var s in Sections) s.Children[0].Visibility = Visibility.Collapsed; // the layout draws its own lines between panels
         SetHover(false);
-        ApplyAlpha(1);
         StepShift();
     }
 
@@ -353,6 +383,7 @@ public partial class WidgetWindow
         if (ReferenceEquals(Panel.Parent, Root)) return;
         _hostSettle.Stop();
         _hostIdle.Stop();
+        SetHalo(false, Colors.Black); // one made for a see-through full screen has that layout's margins
         if (_host != null)
         {
             _host.Hide();
@@ -380,6 +411,7 @@ public partial class WidgetWindow
         // The outline of a see-through widget was taken away for the window: it is made again.
         _appliedAlpha = -1;
         SetHover(false);
+        _host?.SetSeeThrough(false);
     }
 
     private PanelWindow CreateHost()
@@ -489,12 +521,14 @@ public partial class WidgetWindow
         {
             var target = FindScreen(_monitor);
             bool full = _view == ViewModes.FullScreen && (_monitor.Length == 0 || target != null);
+            if (!full) host.SetSeeThrough(false); // solid before the title bar comes back
             host.SetFullScreen(full, target ?? fallback);
         }
         finally
         {
             _applyingState = false;
         }
+        RefreshAlpha(); // see-through only while it covers a screen
     }
 
     /// <summary>Windows changed the state (Win+Down on the full-screen window): follow it, so the view and the window agree.</summary>
@@ -545,7 +579,7 @@ public partial class WidgetWindow
         _hover = on;
         HeaderButtons.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         HeaderButtons.Opacity = on ? 1 : 0;
-        ApplyAlpha(on && _opaqueOnHover ? 1 : _baseOpacity);
+        ApplyAlpha(on && _opaqueOnHover ? 1 : RestOpacity);
         UpdateDim();
     }
 }

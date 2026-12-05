@@ -226,7 +226,7 @@ public partial class App : Application
             // The view may have been changed from the panel (its button, F11, Esc) or the tray menu.
             _settingsWindow.SyncFromSettings();
         }
-        _window.SetOpacity(Math.Clamp(s.Opacity, Settings.MinOpacity, 1.0), s.OpaqueOnHover);
+        ApplyOpacity();
         _window.SetScreenCare(s.PixelShift, s.DimWhenIdle);
         // Panel choices apply to the compact view; expanded always shows everything.
         if (s.Expanded) _window.SetPanels(true, true, true, true, true);

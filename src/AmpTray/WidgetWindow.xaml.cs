@@ -32,7 +32,7 @@ public partial class WidgetWindow : Window
     private readonly TextBlock[] _faultNames = new TextBlock[6];
     private readonly TextBlock[] _pinHeaderCells = new TextBlock[PinHeaderKeys.Length];
     private bool _expanded, _topmost = true, _clickThrough, _opaqueOnHover = true;
-    private double _baseOpacity = 1;
+    private double _baseOpacity = 1, _fullScreenOpacity = 1;
     private SensorSnapshot? _last;
     private SessionStats? _stats;
     private string _port = "";
@@ -168,13 +168,22 @@ public partial class WidgetWindow : Window
         ApplyExStyle();
     }
 
-    /// <summary>Resting opacity (down to almost invisible) and whether hovering brings the widget back to full.</summary>
-    public void SetOpacity(double value, bool opaqueOnHover)
+    /// <summary>
+    /// Resting opacity (down to almost invisible) of the floating widget and of the full-screen view,
+    /// and whether hovering brings it back to full. A window with a title bar is always solid.
+    /// </summary>
+    public void SetOpacity(double widget, double fullScreen, bool opaqueOnHover)
     {
-        _baseOpacity = value;
+        _baseOpacity = widget;
+        _fullScreenOpacity = fullScreen;
         _opaqueOnHover = opaqueOnHover;
-        ApplyAlpha(opaqueOnHover && IsMouseOver ? 1 : value);
+        RefreshAlpha();
     }
+
+    /// <summary>The opacity of the view that is shown, while the mouse is elsewhere.</summary>
+    private double RestOpacity => !InWindow ? _baseOpacity : CoversScreen ? _fullScreenOpacity : 1;
+
+    private void RefreshAlpha() => ApplyAlpha(_opaqueOnHover && (InWindow ? _hover : IsMouseOver) ? 1 : RestOpacity);
 
     private double _appliedAlpha = -1;
     private bool _appliedDark;
@@ -184,12 +193,13 @@ public partial class WidgetWindow : Window
     /// Fades only the panel background. Text, bars, gauges and banners keep their full colour, and
     /// once the background gets thin a one-pixel outline in the background colour is drawn behind
     /// everything so it stays legible over whatever is on the desktop behind the widget.
+    /// In full screen the window behind the panel is made see-through with it, so the desktop shows.
     /// </summary>
     private void ApplyAlpha(double opacity)
     {
-        // A window (or a whole screen) is always solid: there the panel is the window's own background.
-        opacity = InWindow ? 1 : Math.Clamp(opacity, 0, 1);
+        opacity = Math.Clamp(opacity, 0, 1);
         Theme.SetPanelAlpha(opacity);
+        _host?.SetSeeThrough(InWindow && opacity < 1);
         bool dark = Theme.IsDarkApplied();
         if (opacity == _appliedAlpha && dark == _appliedDark) return;
         _appliedAlpha = opacity;
@@ -214,6 +224,7 @@ public partial class WidgetWindow : Window
         {
             if (_halo.Count == 0) return;
             Body.SizeChanged -= OnHaloContentSized;
+            Body.LayoutUpdated -= OnHaloLayout;
             foreach (var r in _halo) host.Children.Remove(r);
             _halo.Clear();
             return;
@@ -237,11 +248,14 @@ public partial class WidgetWindow : Window
                         ViewportUnits = BrushMappingMode.Absolute,
                     },
                     RenderTransform = new TranslateTransform(dx, dy),
+                    Tag = new Vector(dx, dy),
                 };
                 host.Children.Insert(0, r);
                 _halo.Add(r);
             }
             Body.SizeChanged += OnHaloContentSized;
+            Body.LayoutUpdated += OnHaloLayout;
+            _haloWidth = 1;
             FitHalo();
         }
         var fill = new SolidColorBrush(color);
@@ -250,6 +264,21 @@ public partial class WidgetWindow : Window
     }
 
     private void OnHaloContentSized(object sender, SizeChangedEventArgs e) => FitHalo();
+
+    private double _haloWidth = 1;
+
+    /// <summary>On a whole screen the content is drawn larger, and the outline grows with it.</summary>
+    private void OnHaloLayout(object? sender, EventArgs e)
+    {
+        double width = InWindow ? Math.Max(1, Math.Round(Body.Current.Scale)) : 1;
+        if (width == _haloWidth) return;
+        _haloWidth = width;
+        foreach (var r in _halo)
+        {
+            var d = (Vector)r.Tag;
+            r.RenderTransform = new TranslateTransform(d.X * width, d.Y * width);
+        }
+    }
 
     /// <summary>
     /// The silhouettes show the content's whole box, from its top-left corner. Left to itself the

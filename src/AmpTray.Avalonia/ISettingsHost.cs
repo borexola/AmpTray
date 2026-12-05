@@ -8,7 +8,7 @@ public interface ISettingsHost
     void SetView(string view, string screen);
     void TestAlert();
     void TestShutdown();
-    void PreviewOpacity(double opacity);
+    void PreviewOpacity();
     bool ServiceInstalled { get; }
     bool ServiceRunning { get; }
     /// <summary>Enables and starts, or stops and disables, the amptray-monitor service (asks for the password through pkexec).</summary>
