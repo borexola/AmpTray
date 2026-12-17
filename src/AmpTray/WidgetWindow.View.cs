@@ -23,7 +23,7 @@ public sealed class PanelWindow : Window
     private const uint SWP_NOSIZE = 0x1, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10;
     private const int WM_SYSCOMMAND = 0x0112, SC_CLOSE = 0xF060;
 
-    private const int SW_RESTORE = 9;
+    private const int SW_SHOWNOACTIVATE = 4, SW_RESTORE = 9;
 
     private bool _maximizedBefore, _closedByUser;
     private bool? _maximizedAtStart;
@@ -35,7 +35,27 @@ public sealed class PanelWindow : Window
     public void Restore()
     {
         var hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd != IntPtr.Zero) ShowWindow(hwnd, SW_RESTORE);
+        if (hwnd != IntPtr.Zero) ShowWindow(hwnd, Quiet ? SW_SHOWNOACTIVATE : SW_RESTORE);
+    }
+
+    /// <summary>While set, the window comes up and changes its state without taking the keyboard.</summary>
+    public bool Quiet { get; set; }
+
+    /// <summary>
+    /// Shows the window, as Show does; if <see cref="Quiet"/>, without activating it. WPF refuses to show a
+    /// maximized window that way (full screen is one). But a hidden window keeps its state in Windows whatever
+    /// WPF calls it meanwhile: called normal it may be shown, and calling it maximized again then does nothing more.
+    /// </summary>
+    public void Reveal()
+    {
+        if (!Quiet) { Show(); return; }
+        new WindowInteropHelper(this).EnsureHandle();
+        var state = WindowState;
+        WindowState = WindowState.Normal;
+        ShowActivated = false;
+        try { Show(); }
+        finally { ShowActivated = true; }
+        WindowState = state;
     }
 
     /// <summary>The user closed the window (its close button, Alt+F4): it is hidden, the app keeps running in the tray.</summary>
@@ -305,6 +325,32 @@ public partial class WidgetWindow
         else if (!IsVisible) Show();
     }
 
+    /// <summary>
+    /// Shows the content without giving it the keyboard, for the hotkey: whatever is in front, a game
+    /// above all, keeps it. Where it is not always on top it is still raised once, or it would come up unseen.
+    /// </summary>
+    public void RevealQuietly()
+    {
+        if (InWindow && _host == null) MoveContentToWindow(); // closed for good meanwhile
+        Window w = InWindow ? _host! : this;
+        if (InWindow)
+        {
+            _host!.Quiet = true;
+            try { Reveal(); }
+            finally { _host.Quiet = false; }
+        }
+        else
+        {
+            bool activates = ShowActivated;
+            ShowActivated = false;
+            try { Reveal(); }
+            finally { ShowActivated = activates; }
+        }
+        if (_topmost) return;
+        w.Topmost = true;
+        w.Topmost = false;
+    }
+
     public void Conceal()
     {
         FlushWindowSave();
@@ -473,7 +519,7 @@ public partial class WidgetWindow
         {
             if (!_hostPlaced) PlaceHost();
             _hostPlaced = true;
-            host.Show();
+            host.Reveal();
         }
         // Also right after showing it: a window closed while it was minimized comes back minimized.
         if (host.WindowState == WindowState.Minimized)

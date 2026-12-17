@@ -11,6 +11,7 @@ namespace AmpTray.Avalonia;
 /// amptray: the desktop widget for Linux.
 ///   (none)              the widget
 ///   --settings[:Page]   open Settings    --test-alert   fire the 5 s test alert
+///   --toggle            show or hide the widget of the copy that runs, for a key set in the desktop's own settings
 ///   --version           print the version and exit
 /// </summary>
 public static class Program
@@ -27,8 +28,9 @@ public static class Program
         // Before anything touches the device or the shutdown rules.
         PlatformServices.Current = new LinuxPlatform();
 
-        // A second copy just asks the first to show its widget.
-        if (OperatingSystem.IsLinux() && !SingleInstance.TryAcquire()) return 0;
+        // A second copy just asks the first to show its widget, or to switch it.
+        bool toggle = args.Any(a => a.Equals("--toggle", StringComparison.OrdinalIgnoreCase));
+        if (OperatingSystem.IsLinux() && !SingleInstance.TryAcquire(toggle)) return 0;
 
         try
         {

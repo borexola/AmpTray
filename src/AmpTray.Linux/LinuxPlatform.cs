@@ -101,6 +101,7 @@ public sealed class LinuxPlatform : IPlatform
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();
+            Libc.malloc_trim(0); // native memory, the compiler's above all, is otherwise kept for good
         }
         catch
         {

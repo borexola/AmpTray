@@ -20,6 +20,8 @@ public interface ISettingsHost
     bool ServiceSettingsWritable { get; }
     bool StartupEnabled { get; set; }
     string LogStatus { get; }
+    /// <summary>The key combo that shows and hides the widget.</summary>
+    Ui.HotkeyController Hotkey { get; }
     bool AlarmAvailable { get; }
     bool NotificationsAvailable { get; }
     bool TrayAvailable { get; }

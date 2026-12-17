@@ -35,6 +35,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     private readonly SessionStats _stats = new();
     private readonly GpuStats _gpuStats = new();
     private readonly FaultAlert _alert = new();
+    private Ui.HotkeyController? _hotkey;
 
     private Forms.NotifyIcon? _tray;
     private Forms.ContextMenuStrip? _menu;
@@ -189,6 +190,10 @@ public partial class App : System.Windows.Application, ISettingsHost
         };
         PlaceWindow();
 
+        _hotkey = new Ui.HotkeyController(new Platform.WindowsHotkey(), windows: true,
+            () => _settings.ToggleHotkey, v => { _settings.ToggleHotkey = v; _settings.Save(); }, run => Dispatcher.BeginInvoke(run));
+        _hotkey.Pressed += ToggleByHotkey;
+
         BuildTray();
 
         _poller = new DevicePoller(_settings.PollMs);
@@ -206,6 +211,7 @@ public partial class App : System.Windows.Application, ISettingsHost
 
         ApplySettings();
         if (_settings.Visible) _window.Reveal();
+        _ = _hotkey.StartAsync();
         _poller.Start();
         _gpu.Start();
         if (_settings.CheckUpdates) _ = CheckForUpdatesAsync();
@@ -446,6 +452,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         SystemEvents.TimeChanged -= OnTimeChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        _hotkey?.Dispose();
         _poller?.Dispose();
         _gpu?.Dispose();
         _alert.Dispose();
@@ -1061,10 +1068,21 @@ public partial class App : System.Windows.Application, ISettingsHost
         if (_window?.Shown != true) SetVisible(true);
     }
 
-    private void SetVisible(bool visible)
+    public Ui.HotkeyController Hotkey => _hotkey!;
+
+    /// <summary>The hotkey: what a click on the tray icon does, but the game or app in front keeps the keyboard.</summary>
+    private void ToggleByHotkey()
     {
         if (_window == null) return;
-        if (visible) _window.Reveal(); else _window.Conceal();
+        SetVisible(!_window.Shown, quietly: true);
+    }
+
+    private void SetVisible(bool visible, bool quietly = false)
+    {
+        if (_window == null) return;
+        if (!visible) _window.Conceal();
+        else if (quietly) _window.RevealQuietly();
+        else _window.Reveal();
         _settings.Visible = visible;
         _settings.Save();
         RefreshMenu();

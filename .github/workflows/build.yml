@@ -55,6 +55,13 @@ jobs:
       - name: Run core tests
         run: dotnet test tests/AmpTray.Core.Tests/AmpTray.Core.Tests.csproj -c Release --nologo --logger trx --results-directory artifacts/test-results
 
+      # Presses real keys, so it gets an X server of its own.
+      - name: Run the X11 hotkey test
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends xvfb xauth libx11-6 libxcb1 libxtst6
+          AMPTRAY_TEST_X11=1 xvfb-run -a dotnet test tests/AmpTray.Core.Tests/AmpTray.Core.Tests.csproj -c Release --no-build --nologo --filter X11Hotkey --logger "trx;LogFileName=x11.trx" --results-directory artifacts/test-results
+
       - name: Build the Linux programs
         run: |
           dotnet build src/AmpTray.Monitor/AmpTray.Monitor.csproj -c Release --nologo

@@ -35,6 +35,8 @@ public interface ISettingsHost
     bool SetServiceInstalled(bool on);
     bool StartupEnabled { get; set; }
     string LogStatus { get; }
+    /// <summary>The key combo that shows and hides the widget.</summary>
+    Ui.HotkeyController Hotkey { get; }
     /// <summary>A release found by a manual check: show it on the widget and in the tray menu as well.</summary>
     void ShowUpdate(UpdateInfo info);
 }
@@ -56,6 +58,8 @@ public partial class SettingsWindow : Window
     private readonly List<Action> _pendingCommits = new();
     // One per switch and selector on the page that is open: sets it to what the settings say now.
     private readonly List<Action> _syncs = new();
+    // What the open page has to let go of when it goes away.
+    private readonly List<Action> _leave = new();
     private string _current = "Panels";
     private bool _serviceChangeFailed;
 
@@ -94,7 +98,7 @@ public partial class SettingsWindow : Window
         Closing += (_, _) => CommitPending();
 
         Loc.Changed += OnLanguageChanged;
-        Closed += (_, _) => { Loc.Changed -= OnLanguageChanged; LeaveLogsPage(); };
+        Closed += (_, _) => { Loc.Changed -= OnLanguageChanged; LeavePage(); };
         SourceInitialized += (_, _) => Native.RoundCorners(new System.Windows.Interop.WindowInteropHelper(this).Handle);
 
         ApplyLanguage();
@@ -117,11 +121,18 @@ public partial class SettingsWindow : Window
     private void ShowPage(string name)
     {
         CommitPending();
-        LeaveLogsPage();
+        LeavePage();
         _current = name;
         Page.Children.Clear();
         _syncs.Clear();
         _pages[name]();
+    }
+
+    private void LeavePage()
+    {
+        LeaveLogsPage();
+        foreach (var leave in _leave.ToList()) leave();
+        _leave.Clear();
     }
 
     /// <summary>
@@ -474,6 +485,7 @@ public partial class SettingsWindow : Window
         Header(Loc.T("Window"), null);
         Toggle(Loc.T("Always on top"), Loc.T("Off: behaves like a normal window and goes behind others when you click elsewhere"),
             () => _s.Topmost, v => _s.Topmost = v);
+        HotkeyRow();
         Toggle(Loc.T("Lock (click-through)"), Loc.T("Clicks pass through the widget. Unlock from the tray menu."),
             () => _s.ClickThrough, v => _s.ClickThrough = v);
         OpacityRow(Loc.T("Opacity"), () => _s.Opacity, v => _s.Opacity = v,
@@ -1053,6 +1065,101 @@ public partial class SettingsWindow : Window
             panel.Children.Add(rb);
         }
         Page.Children.Add(panel);
+    }
+
+    /// <summary>The hotkey: a button that takes the next combo pressed, one to remove it, and a line that says what is wrong.</summary>
+    private void HotkeyRow()
+    {
+        var hotkey = _host.Hotkey;
+        Label(Loc.T(Ui.HotkeyTexts.Label));
+        var pick = new Button
+        {
+            Style = Res("PillButton"),
+            MinWidth = 170, // fits "Press the keys…" in every language
+            Padding = new Thickness(14, 6, 14, 7),
+            Focusable = true, // unlike the other buttons: it is the one that takes the keys
+            FocusVisualStyle = null,
+        };
+        var remove = new Button { Style = Res("PillButton"), Content = Loc.T(Ui.HotkeyTexts.Clear), Padding = new Thickness(14, 6, 14, 7) };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+        var listening = new Border { BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(6), IsHitTestVisible = false };
+        listening.SetResourceReference(Border.BorderBrushProperty, "OkBrush");
+        row.Children.Add(new Grid { Margin = new Thickness(0, 0, 6, 0), Children = { pick, listening } });
+        row.Children.Add(remove);
+        Page.Children.Add(row);
+        // The colour is in a bar beside the text: as small text it could not be read in a light theme.
+        var state = new TextBlock { FontSize = 11.5, TextWrapping = TextWrapping.Wrap };
+        state.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
+        var note = new Border { BorderThickness = new Thickness(3, 0, 0, 0), Padding = new Thickness(8, 0, 0, 0), Margin = new Thickness(0, 3, 0, 7), Child = state };
+        note.SetResourceReference(Border.BorderBrushProperty, "WarnBrush");
+        Page.Children.Add(note);
+        Note(Loc.T(Ui.HotkeyTexts.Help));
+
+        bool picking = false, arrived = false;
+        string? refused = null; // what was wrong with the keys pressed just now
+        void Show()
+        {
+            pick.Content = picking ? Loc.T(Ui.HotkeyTexts.PressNow) : hotkey.Combo == "" ? Loc.T(Ui.HotkeyTexts.None) : hotkey.Combo;
+            listening.Visibility = picking ? Visibility.Visible : Visibility.Collapsed;
+            remove.Visibility = hotkey.Combo != "" && !picking ? Visibility.Visible : Visibility.Collapsed;
+            string? text = picking ? refused : hotkey.Problem;
+            if (text == null && !picking && Ui.HotkeyCombo.TryParse(hotkey.Combo, out var now) && Platform.WindowsHotkey.TypesCharacter(now)) text = Ui.HotkeyTexts.AltGr;
+            state.Text = text == null ? "" : Loc.T(text);
+            note.Visibility = text == null ? Visibility.Collapsed : Visibility.Visible;
+        }
+        async void Stop()
+        {
+            if (!picking) return;
+            picking = false;
+            await hotkey.ResumeAsync();
+            Show();
+        }
+        pick.Click += async (_, _) =>
+        {
+            if (picking) return;
+            picking = true;
+            refused = null;
+            pick.Focus();
+            await hotkey.PauseAsync();
+            Show();
+        };
+        pick.LostKeyboardFocus += (_, _) => Stop();
+        pick.PreviewKeyDown += async (_, e) =>
+        {
+            if (!picking) return;
+            e.Handled = true; // Esc must not close the window, nor Space press the button
+            var key = e.Key == Key.System ? e.SystemKey : e.Key;
+            if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin) { arrived = false; return; }
+            arrived = true;
+            var held = Keyboard.Modifiers;
+            if (held == ModifierKeys.None && key == Key.Escape) { Stop(); return; }
+            if (held == ModifierKeys.None && key == Key.Back) { picking = false; await hotkey.ChooseAsync(null); Show(); return; }
+            var mods = Ui.HotkeyModifiers.None;
+            if (held.HasFlag(ModifierKeys.Control)) mods |= Ui.HotkeyModifiers.Ctrl;
+            if (held.HasFlag(ModifierKeys.Alt)) mods |= Ui.HotkeyModifiers.Alt;
+            if (held.HasFlag(ModifierKeys.Shift)) mods |= Ui.HotkeyModifiers.Shift;
+            if (Keyboard.IsKeyDown(Key.LWin) || Keyboard.IsKeyDown(Key.RWin)) mods |= Ui.HotkeyModifiers.Super; // WPF does not count it as held
+            var combo = Ui.HotkeyKey.Find(KeyInterop.VirtualKeyFromKey(key)) is { } found ? new Ui.HotkeyCombo(mods, found) : null;
+            refused = combo == null ? Ui.HotkeyTexts.UnknownKey : Ui.HotkeyController.Text(combo.Check(windows: true));
+            if (refused == null)
+            {
+                picking = false;
+                await hotkey.ChooseAsync(combo);
+            }
+            Show(); // after a refusal the next keys pressed are another try
+        };
+        // Ctrl and Alt came and went, and nothing in between: somebody else got the combo, or there was none.
+        pick.PreviewKeyUp += (_, e) =>
+        {
+            var key = e.Key == Key.System ? e.SystemKey : e.Key;
+            if (!picking || arrived || Keyboard.Modifiers != ModifierKeys.None || key is not (Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt)) return;
+            refused = Ui.HotkeyTexts.Silent;
+            Show();
+        };
+        remove.Click += async (_, _) => { await hotkey.ChooseAsync(null); Show(); };
+        hotkey.Changed += Show;
+        _leave.Add(() => { hotkey.Changed -= Show; Stop(); });
+        Show();
     }
 
     /// <summary>Opacity slider from almost invisible to solid; previews live, saves shortly after the last change.</summary>

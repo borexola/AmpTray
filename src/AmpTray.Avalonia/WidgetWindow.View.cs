@@ -223,6 +223,34 @@ public partial class WidgetWindow
         PlaceWindow(Saved.Left, Saved.Top);
     }
 
+    /// <summary>
+    /// Shows the content without giving it the keyboard, for the hotkey: whatever is in front, a game
+    /// above all, keeps it. The desktop puts a window that does not take the keyboard behind the one that
+    /// has it, so where it is not always on top it is so for the moment in which it appears. GNOME also
+    /// announces such a window ("AmpTray is ready") unless it is one without a place in the task bar.
+    /// A minimized window is only brought back by taking the keyboard, so it is hidden and shown anew.
+    /// </summary>
+    public void Quietly(Action reveal)
+    {
+        Window w = Surface;
+        bool activates = w.ShowActivated;
+        w.ShowActivated = false;
+        if (!_topmost) w.Topmost = true;
+        if (InWindow) w.ShowInTaskbar = false;
+        if (w.IsVisible)
+        {
+            w.Hide();
+            w.WindowState = WindowState.Normal; // what the desktop makes of a hidden window; maximized and full screen are asked for again
+        }
+        try { reveal(); }
+        finally { w.ShowActivated = activates; }
+        DispatcherTimer.RunOnce(() =>
+        {
+            if (!_topmost) w.Topmost = false;
+            if (!ReferenceEquals(w, this)) w.ShowInTaskbar = true;
+        }, TimeSpan.FromMilliseconds(500));
+    }
+
     /// <summary>Shows the floating widget again. The desktop forgets "not in the task bar" and "always on top" for a window that was hidden, so it is told again.</summary>
     private void ShowWidgetWindow()
     {
