@@ -106,6 +106,7 @@ public partial class App : Application
 
         InitShutdown();
         InitFaults();
+        InitHotkey();
         BuildTray();
 
         _poller = new DevicePoller(_settings.PollMs);
@@ -117,18 +118,26 @@ public partial class App : Application
         _gpu.Sample += g => Dispatcher.UIThread.Post(() => OnGpuSample(g));
 
         ApplySettings();
+        if (args.Contains("--toggle", StringComparer.OrdinalIgnoreCase)) _settings.Visible = true; // the key was pressed to see it
         if (_settings.Visible) ShowWidget();
+        _ = StartHotkeyAsync();
         _poller.Start();
         _gpu.Start();
         if (_settings.CheckUpdates) _ = CheckForUpdatesAsync();
         StartWakeDetector();
 
         if (OperatingSystem.IsLinux())
-            _showWatch = SingleInstance.WatchShow(() => Dispatcher.UIThread.Post(() => SetVisible(true)));
+            _showWatch = SingleInstance.WatchShow(() => Dispatcher.UIThread.Post(() => SetVisible(true)), () => Dispatcher.UIThread.Post(ToggleByHotkey));
 
         // Startup allocations (XAML, JIT, first samples) are done after a few seconds: hand the pages back.
+        // Once more after some minutes, when .NET has compiled the code that runs all the time anew: that takes megabytes for a moment.
         var trim = new DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
-        trim.Tick += (_, _) => { trim.Stop(); Platform.PlatformServices.Current.TrimMemory(); };
+        trim.Tick += (_, _) =>
+        {
+            if (trim.Interval.TotalMinutes >= 1) trim.Stop();
+            else trim.Interval = TimeSpan.FromMinutes(5);
+            Platform.PlatformServices.Current.TrimMemory();
+        };
         trim.Start();
 
         // Optional switches: --settings[:Page] opens the settings window, --test-alert fires the 5 s test alert,
@@ -201,10 +210,12 @@ public partial class App : Application
         ShowWidget(); // also brings a minimized window back
     }
 
-    public void SetVisible(bool on)
+    public void SetVisible(bool on, bool quietly = false)
     {
         if (_window == null) return;
-        if (on) ShowWidget(); else _window.Conceal();
+        if (!on) _window.Conceal();
+        else if (quietly) _window.Quietly(ShowWidget);
+        else ShowWidget();
         _settings.Visible = on;
         _settings.Save();
         RefreshMenu();
@@ -370,6 +381,7 @@ public partial class App : Application
     private void ShutDown()
     {
         _showWatch?.Dispose();
+        _hotkey?.Dispose();
         _wake?.Dispose();
         _poller?.Dispose();
         _gpu?.Dispose();

@@ -91,8 +91,8 @@ public partial class App
             {
                 Text = () => Loc.T("Show widget"),
                 Checked = () => _window?.Shown ?? _settings.Visible,
-                // Without a tray there is no way back to a hidden widget, so hiding is disabled there.
-                Enabled = () => _tray != null || !(_window?.Shown ?? true),
+                // Without a tray or a hotkey there is no way back to a hidden widget, so hiding is disabled there.
+                Enabled = () => _tray != null || _hotkey is { Works: true } || !(_window?.Shown ?? true),
                 Click = () => SetVisible(!(_window?.Shown ?? false)),
             },
             Toggle("Expanded view", () => _settings.Expanded, v => _settings.Expanded = v),

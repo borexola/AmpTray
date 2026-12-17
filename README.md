@@ -40,7 +40,8 @@ All are self-contained (no .NET install needed); the Windows builds need Windows
 - The GPU temperature and the FPS counter in the top bar can each be turned off (Settings → Panels → Top bar). With several monitors you can pick which screen's game the FPS counter follows; by default it follows the app in the foreground.
 - Besides the floating widget there are two more ways to show it, under **Show as** in the menu and in Settings → Window. **Window** is an ordinary window with a title bar and a taskbar entry: resize it, maximize it or snap it to a side or a corner like any other app. **Full screen** covers one screen without borders, for a sensor panel such as a Xeneon Edge or a spare monitor; pick the screen in Settings or with *Full screen on …* in the menu. In both, the panels are arranged in as many columns as lets the text be largest and scaled to fill the space, whatever the shape: three columns on a 2560 × 720 strip, one on the same panel turned upright, two on a 16:9 screen, and the power graph takes the room that is left. In a window, F11 or the button in its header switches full screen on and off, and Esc leaves it; the header buttons show while the mouse moves over the window. Compact and expanded work as they do in the widget, and a window or full screen comes back the way it was left. The floating widget stays the default, and Lock belongs to it alone. If the chosen screen is not connected, the panels wait in a normal window until it is.
 - Right-click the widget or tray icon for the menu. Left-click the tray icon to show or hide the widget.
-- Settings pages: Panels, Theme, Alerts, Logging, Auto shutdown, Window (always on top, click-through, opacity, text size, pixel shift, dim when idle, refresh rate, start with Windows, language, update check) and About (version you are running, manual update check, links).
+- **Hotkey** (off until you set one): Settings → Window → *Hotkey to show and hide AmpTray*. Click the button and press the combo you want, for example Ctrl+Alt+W. It works while a game or another app has the keyboard, in all three views, and AmpTray comes up without taking the keyboard from what is in front. It takes Ctrl, Alt, Shift (and Super on Linux) with a letter, a digit, an arrow key, Home, End, Page Up, Page Down, Insert, Delete or Space, or F1 to F24, Pause and Scroll Lock also on their own. Combos the system needs are refused, and Settings says so when another app already has the one you chose. AmpTray only ever hears that one combo: the system watches for it, there is no keyboard hook, and nothing runs until it is pressed. A few games switch off the hotkeys of other apps while they run. On Linux, see [Hotkey on Linux](#hotkey-on-linux).
+- Settings pages: Panels, Theme, Alerts, Logging, Auto shutdown, Window (always on top, hotkey, click-through, opacity, text size, pixel shift, dim when idle, refresh rate, start with Windows, language, update check) and About (version you are running, manual update check, links).
 - Switches: `/settings`, `/settings:Theme`, `/test-alert` (on Linux `--settings`, `--settings:Theme`, `--test-alert`).
 
 ## Starting with Windows and running before sign-in
@@ -92,13 +93,19 @@ The installer puts both programs in `/opt/amptray` (symlinked as `amptray` and `
 ### Run
 
 - Start **AmpTray** from the application menu, or run `amptray` in a terminal. The widget appears near the top right of the primary screen and remembers where you drag it. Starting it again while it runs just shows the existing widget.
-- The tray icon (live bar chart of the six wires) needs a status-notifier host: KDE, Cinnamon and others have one built in; on GNOME install the *AppIndicator and KStatusNotifierItem Support* extension. Without one, everything is in the widget's right-click menu and the widget cannot be hidden.
+- The tray icon (live bar chart of the six wires) needs a status-notifier host: KDE, Cinnamon and others have one built in; on GNOME install the *AppIndicator and KStatusNotifierItem Support* extension. Without one, everything is in the widget's right-click menu, and the widget can be hidden only while a [hotkey](#hotkey-on-linux) is set.
 - Settings → Window → *Start at login* adds the widget to `~/.config/autostart`. *Run from boot as a systemd service* turns `amptray-monitor` on or off; it asks for your password through `pkexec`.
 - Alerts use `pw-play`, `paplay` or `aplay` for the alarm and `notify-send` for notifications; the Alerts page says so when one of them is missing.
-- Switches: `--settings` or `--settings:Theme` opens Settings, `--test-alert` fires the 5 s test alert, `--test-shutdown` runs the dry-run countdown, `--version` prints the version.
+- Switches: `--settings` or `--settings:Theme` opens Settings, `--test-alert` fires the 5 s test alert, `--test-shutdown` runs the dry-run countdown, `--toggle` shows or hides the widget that is running, `--version` prints the version.
 - Check the device without the widget: `sudo amptray-monitor --probe` prints one reading from the device and the GPU. `systemctl status amptray-monitor` and `journalctl -u amptray-monitor -f` show the service.
 
 The widget works without the service too (it polls the device itself); the service adds logging and protection from boot and while nobody is signed in.
+
+### Hotkey on Linux
+
+- **Wayland**: the desktop watches for the combo, through its GlobalShortcuts portal (GNOME 48 and later, KDE Plasma 6, Hyprland). It asks you to confirm a new combo in a window of its own, where you can also pick another one, and lists it in its settings afterwards.
+- **X11**: the X server does, and nothing needs confirming.
+- **Desktops without the portal** (Sway, COSMIC, older GNOME): bind a key to the command `amptray --toggle` in the desktop's own keyboard settings. On Sway: `bindsym --no-repeat Ctrl+Alt+w exec amptray --toggle`.
 
 ### Where things are
 

@@ -7,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Shapes;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
@@ -31,6 +32,8 @@ public partial class SettingsWindow : Window
     private readonly List<Action> _pendingCommits = new();
     // One per switch and selector on the page that is open: sets it to what the settings say now.
     private readonly List<Action> _syncs = new();
+    // What the open page has to let go of when it goes away.
+    private readonly List<Action> _leave = new();
     private string _current = "Panels";
     private bool _serviceChangeFailed;
 
@@ -71,7 +74,7 @@ public partial class SettingsWindow : Window
         Closing += (_, _) => CommitPending();
 
         Loc.Changed += OnLanguageChanged;
-        Closed += (_, _) => { Loc.Changed -= OnLanguageChanged; LeaveLogsPage(); };
+        Closed += (_, _) => { Loc.Changed -= OnLanguageChanged; LeavePage(); };
 
         ApplyLanguage();
         ShowPage(_current);
@@ -93,12 +96,19 @@ public partial class SettingsWindow : Window
     private void ShowPage(string name)
     {
         CommitPending();
-        LeaveLogsPage();
+        LeavePage();
         _current = name;
         if (_nav.TryGetValue(name, out var nav) && nav.IsChecked != true) nav.IsChecked = true;
         Page.Children.Clear();
         _syncs.Clear();
         _pages[name]();
+    }
+
+    private void LeavePage()
+    {
+        LeaveLogsPage();
+        foreach (var leave in _leave.ToList()) leave();
+        _leave.Clear();
     }
 
     /// <summary>
@@ -449,6 +459,7 @@ public partial class SettingsWindow : Window
         Header(Loc.T("Window"), null);
         Toggle(Loc.T("Always on top"), Loc.T("Off: behaves like a normal window and goes behind others when you click elsewhere"),
             () => _s.Topmost, v => _s.Topmost = v);
+        HotkeyRow();
         OpacityRow(Loc.T("Opacity"), () => _s.Opacity, v => _s.Opacity = v,
             Loc.T("Applies to the floating widget and to full screen, where the desktop shows through behind the panels. A window with a title bar is always solid.") + " " +
             Loc.T("At very low values the widget is easy to lose; it still responds to the mouse."));
@@ -615,6 +626,118 @@ public partial class SettingsWindow : Window
         box.Classes.Add("Field");
         return box;
     }
+
+    /// <summary>The hotkey: a button that takes the next combo pressed, one to remove it, and a line that says what is wrong.</summary>
+    private void HotkeyRow()
+    {
+        var hotkey = _host.Hotkey;
+        Label(Loc.T(HotkeyTexts.Label));
+        var pick = Pill("", null);
+        pick.MinWidth = 170; // fits "Press the keys…" in every language
+        pick.Focusable = true; // unlike the other buttons: it is the one that takes the keys
+        pick.FocusAdorner = null;
+        var listening = new Border { BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(6), IsHitTestVisible = false };
+        Ref(listening, Border.BorderBrushProperty, "OkBrush");
+        var remove = Pill(Loc.T(HotkeyTexts.Clear), null);
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+        row.Children.Add(new Panel { Margin = new Thickness(0, 0, 6, 0), Children = { pick, listening } });
+        row.Children.Add(remove);
+        Page.Children.Add(row);
+        // The colour is in a bar beside the text: as small text it could not be read in a light theme.
+        var state = new TextBlock { FontSize = 11.5, TextWrapping = TextWrapping.Wrap };
+        Ref(state, TextBlock.ForegroundProperty, "TextPrimary");
+        var note = new Border { BorderThickness = new Thickness(3, 0, 0, 0), Padding = new Thickness(8, 0, 0, 0), Margin = new Thickness(0, 3, 0, 7), Child = state };
+        Page.Children.Add(note);
+        Note(Loc.T(HotkeyTexts.Help) + (hotkey.DesktopConfirms ? " " + Loc.T(HotkeyTexts.DesktopHelp) : ""));
+
+        bool picking = false, arrived = false;
+        string? refused = null; // what was wrong with the keys pressed just now
+        var down = new HashSet<Key>();
+        void Show()
+        {
+            pick.Content = picking ? Loc.T(HotkeyTexts.PressNow) : hotkey.Waiting ? hotkey.Asked : hotkey.Combo == "" ? Loc.T(HotkeyTexts.None) : hotkey.Combo;
+            listening.IsVisible = picking;
+            remove.IsVisible = hotkey.Combo != "" && !picking;
+            string? text = picking && refused != null ? Loc.T(refused) : null;
+            if (!picking)
+            {
+                if (hotkey.Waiting) text = Loc.T(HotkeyTexts.Waiting);
+                else if (hotkey.Problem is { } problem) text = Loc.T(problem) + (problem == HotkeyTexts.Unavailable ? " " + Loc.F(HotkeyTexts.CommandHint, "amptray --toggle") : "");
+                else if (hotkey.Reported is { } reported) text = Loc.F(HotkeyTexts.Reported, reported);
+            }
+            Ref(note, Border.BorderBrushProperty, picking || (!hotkey.Waiting && hotkey.Problem != null) ? "WarnBrush" : "OkBrush");
+            state.Text = text ?? "";
+            note.IsVisible = text != null;
+        }
+        async void Stop()
+        {
+            if (!picking) return;
+            picking = false;
+            await hotkey.ResumeAsync();
+            Show();
+        }
+        pick.Click += async (_, _) =>
+        {
+            if (picking) return;
+            picking = true;
+            refused = null;
+            down.Clear();
+            pick.Focus();
+            await hotkey.PauseAsync();
+            Show();
+        };
+        pick.LostFocus += (_, _) => Stop();
+        Deactivated += OnDeactivated;
+        void OnDeactivated(object? sender, EventArgs e) => Stop();
+        pick.AddHandler(KeyDownEvent, async (_, e) =>
+        {
+            if (!picking) return;
+            e.Handled = true; // Esc must not close the window, nor Space press the button
+            if (e.Key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin) { arrived = false; return; }
+            arrived = true;
+            var held = e.KeyModifiers;
+            if (held == KeyModifiers.None && e.Key == Key.Escape) { Stop(); return; }
+            if (held == KeyModifiers.None && e.Key == Key.Back) { picking = false; await hotkey.ChooseAsync(null); Show(); return; }
+            var mods = HotkeyModifiers.None;
+            if (held.HasFlag(KeyModifiers.Control)) mods |= HotkeyModifiers.Ctrl;
+            if (held.HasFlag(KeyModifiers.Alt)) mods |= HotkeyModifiers.Alt;
+            if (held.HasFlag(KeyModifiers.Shift)) mods |= HotkeyModifiers.Shift;
+            if (held.HasFlag(KeyModifiers.Meta)) mods |= HotkeyModifiers.Super;
+            // By the layout where it gives a key the hotkey can use, else (a Greek or Cyrillic one) by its place.
+            var combo = (Usable(e.Key) ?? Usable(e.PhysicalKey.ToQwertyKey())) is { } found ? new HotkeyCombo(mods, found) : null;
+            refused = combo == null ? HotkeyTexts.UnknownKey : HotkeyController.Text(combo.Check(windows: false));
+            if (refused == null)
+            {
+                picking = false;
+                await hotkey.ChooseAsync(combo);
+            }
+            Show(); // after a refusal the next keys pressed are another try
+        }, RoutingStrategies.Tunnel);
+        // Ctrl and Alt came and went, and nothing in between: somebody else got the combo, or there was none.
+        pick.AddHandler(KeyDownEvent, (_, e) => down.Add(e.Key), RoutingStrategies.Tunnel, handledEventsToo: true);
+        pick.AddHandler(KeyUpEvent, (_, e) =>
+        {
+            down.Remove(e.Key);
+            if (!picking || arrived || down.Count > 0 || e.Key is not (Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin)) return;
+            refused = HotkeyTexts.Silent;
+            Show();
+        }, RoutingStrategies.Tunnel);
+        remove.Click += async (_, _) => { await hotkey.ChooseAsync(null); Show(); };
+        hotkey.Changed += Show;
+        _leave.Add(() => { hotkey.Changed -= Show; Deactivated -= OnDeactivated; Stop(); });
+        Show();
+    }
+
+    private static HotkeyKey? Usable(Key key) => key switch
+    {
+        >= Key.A and <= Key.Z or >= Key.F1 and <= Key.F24 => HotkeyKey.Find(key.ToString()),
+        >= Key.D0 and <= Key.D9 => HotkeyKey.Find(((int)(key - Key.D0)).ToString(CultureInfo.InvariantCulture)),
+        Key.PageUp => HotkeyKey.Find("PageUp"), // these two have a second name
+        Key.PageDown => HotkeyKey.Find("PageDown"),
+        Key.Scroll => HotkeyKey.Find("ScrollLock"),
+        Key.Insert or Key.Delete or Key.Home or Key.End or Key.Left or Key.Up or Key.Right or Key.Down or Key.Space or Key.Pause => HotkeyKey.Find(key.ToString()),
+        _ => null,
+    };
 
     /// <summary>Opacity slider from almost invisible to solid; previews live, saves shortly after the last change.</summary>
     private void OpacityRow(string label, Func<double> get, Action<double> set, string note) =>

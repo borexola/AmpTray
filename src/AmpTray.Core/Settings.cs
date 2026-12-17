@@ -19,6 +19,8 @@ public sealed class Settings
     public int PollMs { get; set; } = 1000;
     public bool Visible { get; set; } = true;
     public bool Expanded { get; set; }
+    public string ToggleHotkey { get; set; } = "";   // "Ctrl+Alt+W": shows and hides the widget from anywhere; "" = none
+    public int HotkeyRequest { get; set; }           // Linux, Wayland: counts the combos the user chose, so the desktop asks about a new one
     public string Language { get; set; } = Loc.Auto; // "auto", "en", "fr", "da", "pl"
     public bool CheckUpdates { get; set; } = true;   // one anonymous GitHub releases query per launch
     public bool StartupConfigured { get; set; }      // first run registers "Start with Windows" once; the user can turn it off
@@ -139,6 +141,8 @@ public sealed class Settings
         s.LogIntervalSeconds = Math.Max(0, s.LogIntervalSeconds);
         s.View = Ui.ViewModes.Normalize(s.View);
         s.FullScreenMonitor ??= "";
+        s.ToggleHotkey = Ui.HotkeyCombo.Normalize(s.ToggleHotkey, OperatingSystem.IsWindows());
+        s.HotkeyRequest = Math.Max(0, s.HotkeyRequest);
         s.WindowWidth = double.IsFinite(s.WindowWidth) ? Math.Clamp(s.WindowWidth, MinWindowWidth, 20000) : 960;
         s.WindowHeight = double.IsFinite(s.WindowHeight) ? Math.Clamp(s.WindowHeight, MinWindowHeight, 20000) : 540;
         if (s.WindowLeft is double wl && !double.IsFinite(wl)) s.WindowLeft = null;
