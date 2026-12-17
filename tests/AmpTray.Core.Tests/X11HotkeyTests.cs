@@ -76,6 +76,71 @@ public class X11HotkeyTests
     }
 
     [Fact]
+    public async Task A_press_right_after_a_keyboard_change_is_not_lost()
+    {
+        if (Skip) return;
+
+        IntPtr display = XOpenDisplay(IntPtr.Zero);
+        Assert.NotEqual(IntPtr.Zero, display);
+        uint ctrl = XKeysymToKeycode(display, 0xFFE3), alt = XKeysymToKeycode(display, 0xFFE9), w = XKeysymToKeycode(display, 'w');
+        int presses = 0;
+        using var hotkey = new X11Hotkey();
+        hotkey.Pressed += () => Interlocked.Increment(ref presses);
+        Assert.Equal(HotkeyState.Active, (await hotkey.SetAsync(Combo("Ctrl+Alt+W"), chosen: true)).State);
+
+        // The server tells everyone "the keyboard changed", as it does when the next key comes from another keyboard.
+        IntPtr changer = XOpenDisplay(IntPtr.Zero);
+        bool done = false;
+        var changes = new Thread(() =>
+        {
+            for (int n = 0; !Volatile.Read(ref done); n++)
+            {
+                XChangeKeyboardMapping(changer, 250, 1, new nuint[] { n % 2 == 0 ? 'x' : 'y' }, 1);
+                XSync(changer, false);
+            }
+        });
+        changes.Start();
+        int heard = 0;
+        for (int i = 0; i < 100; i++)
+        {
+            int before = Volatile.Read(ref presses);
+            foreach (uint key in new[] { ctrl, alt, w }) XTestFakeKeyEvent(display, key, true, 0);
+            XSync(display, false);
+            Thread.Sleep(5);
+            foreach (uint key in new[] { w, alt, ctrl }) XTestFakeKeyEvent(display, key, false, 0);
+            XSync(display, false);
+            if (SpinWait.SpinUntil(() => Volatile.Read(ref presses) == before + 1, 300)) heard++;
+            Thread.Sleep(20); // sooner would be a held key that repeats
+        }
+        Volatile.Write(ref done, true);
+        changes.Join();
+        XCloseDisplay(changer);
+        Assert.Equal(100, heard);
+
+        // Another layout: the letter moves to another key, and the hotkey with it.
+        void Press(uint letter)
+        {
+            foreach (uint key in new[] { ctrl, alt, letter }) XTestFakeKeyEvent(display, key, true, 0);
+            foreach (uint key in new[] { letter, alt, ctrl }) XTestFakeKeyEvent(display, key, false, 0);
+            XSync(display, false);
+            Thread.Sleep(200);
+        }
+        uint q = XKeysymToKeycode(display, 'q');
+        XChangeKeyboardMapping(display, (int)w, 2, new nuint[] { 'q', 'Q' }, 1);
+        XChangeKeyboardMapping(display, (int)q, 2, new nuint[] { 'w', 'W' }, 1);
+        XSync(display, false);
+        Thread.Sleep(200);
+        int soFar = Volatile.Read(ref presses);
+        Press(w);
+        Assert.Equal(soFar, presses);
+        Press(q);
+        Assert.Equal(soFar + 1, presses);
+        XChangeKeyboardMapping(display, (int)w, 2, new nuint[] { 'w', 'W' }, 1);
+        XChangeKeyboardMapping(display, (int)q, 2, new nuint[] { 'q', 'Q' }, 1);
+        XCloseDisplay(display);
+    }
+
+    [Fact]
     public void The_toggle_command_counts_every_time_and_the_plain_one_still_shows()
     {
         if (!OperatingSystem.IsLinux()) return;
@@ -114,6 +179,7 @@ public class X11HotkeyTests
     [DllImport(X11)] private static extern IntPtr XOpenDisplay(IntPtr name);
     [DllImport(X11)] private static extern int XCloseDisplay(IntPtr display);
     [DllImport(X11)] private static extern byte XKeysymToKeycode(IntPtr display, nuint keysym);
+    [DllImport(X11)] private static extern int XChangeKeyboardMapping(IntPtr display, int firstKeycode, int symsPerKeycode, nuint[] syms, int codes);
     [DllImport(X11)] private static extern int XSync(IntPtr display, bool discard);
     [DllImport("libXtst.so.6")] private static extern int XTestFakeKeyEvent(IntPtr display, uint keycode, bool press, nuint delay);
 }

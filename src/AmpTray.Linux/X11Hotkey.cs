@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Threading;
@@ -94,6 +95,7 @@ public sealed class X11Hotkey : IGlobalHotkey
         private readonly TaskCompletionSource<HotkeyState> _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Thread _thread;
         private readonly int _wakeRead = -1, _wakeWrite = -1;
+        private List<byte> _codes = new(); // the keys that are taken
 
         public Grab(HotkeyCombo combo, Action pressed, Action lost)
         {
@@ -126,7 +128,7 @@ public sealed class X11Hotkey : IGlobalHotkey
                 if (xcb_connection_has_error(c) != 0) { _started.TrySetResult(HotkeyState.Unavailable); return; }
                 IntPtr setup = xcb_get_setup(c);
                 uint root = (uint)Marshal.ReadInt32(xcb_setup_roots_iterator(setup).Data);
-                var state = Take(c, setup, root);
+                var state = Take(c, Keycodes(c, setup), root);
                 if (state != HotkeyState.Active) { _started.TrySetResult(state); return; }
                 _started.TrySetResult(state);
                 Listen(c, setup, root);
@@ -162,9 +164,14 @@ public sealed class X11Hotkey : IGlobalHotkey
                 if (xcb_connection_has_error(c) != 0) { _lost(); return; }
                 if (mapped)
                 {
-                    // Another keyboard layout: the letter may be on another key now.
-                    xcb_ungrab_key(c, 0, root, 0x8000);
-                    if (Take(c, setup, root) != HotkeyState.Active) { _lost(); return; }
+                    // Another keyboard layout, and the letter may be on another key now. Or only another keyboard, which
+                    // the server says with that keyboard's first key: letting go of the combo then would miss the press.
+                    var codes = Keycodes(c, setup);
+                    if (!codes.SequenceEqual(_codes))
+                    {
+                        xcb_ungrab_key(c, 0, root, 0x8000);
+                        if (Take(c, codes, root) != HotkeyState.Active) { _lost(); return; }
+                    }
                     continue; // asking the server may have read events
                 }
                 if (Libc.poll(wait, 2, -1) < 0 && Libc.LastErrno() != Libc.EINTR) { _lost(); return; }
@@ -172,9 +179,8 @@ public sealed class X11Hotkey : IGlobalHotkey
             }
         }
 
-        private HotkeyState Take(IntPtr c, IntPtr setup, uint root)
+        private HotkeyState Take(IntPtr c, List<byte> codes, uint root)
         {
-            var codes = Keycodes(c, setup);
             if (codes.Count == 0) return HotkeyState.Unavailable;
             ushort mods = (ushort)((_combo.Modifiers.HasFlag(HotkeyModifiers.Shift) ? 1 : 0) | (_combo.Modifiers.HasFlag(HotkeyModifiers.Ctrl) ? 4 : 0) |
                                    (_combo.Modifiers.HasFlag(HotkeyModifiers.Alt) ? 8 : 0) | (_combo.Modifiers.HasFlag(HotkeyModifiers.Super) ? 64 : 0));
@@ -188,6 +194,7 @@ public sealed class X11Hotkey : IGlobalHotkey
                     xcb_ungrab_key(c, 0, root, 0x8000);
                     return why == BadAccess ? HotkeyState.Taken : HotkeyState.Unavailable;
                 }
+            _codes = codes;
             return HotkeyState.Active;
         }
 
