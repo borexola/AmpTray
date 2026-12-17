@@ -11,6 +11,14 @@ using Xunit;
 
 namespace AmpTray.Tests;
 
+/// <summary>What the code under test logs goes to a file of the tests', never into the log of an AmpTray installed on this computer.</summary>
+internal static class TestLog
+{
+    [System.Runtime.CompilerServices.ModuleInitializer]
+    internal static void Divert() =>
+        AmpTray.Logging.AppLog.Configure(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "amptray-tests", "amptray.log"));
+}
+
 /// <summary>Formats numbers the same way on every machine while the scope lasts.</summary>
 internal sealed class CultureScope : IDisposable
 {
