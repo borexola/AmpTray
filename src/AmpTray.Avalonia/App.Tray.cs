@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -18,6 +19,8 @@ public partial class App
 {
     private TrayIcon? _tray;
     private List<MenuEntry> _menu = new();
+    /// <summary>What the tray's menu shows now (<see cref="MenuModel.Signature"/>); it is replaced only when this changes.</summary>
+    private string _menuSignature = "";
     private string _iconKey = "";
     private RenderTargetBitmap? _iconBitmap;
     private DateTime _trayStamp = DateTime.MinValue;
@@ -36,8 +39,11 @@ public partial class App
         }
         try
         {
-            _tray = new TrayIcon { ToolTipText = "AmpTray", Menu = MenuModel.ToNativeMenu(_menu), IsVisible = true };
-            _tray.Clicked += (_, _) => SetVisible(!(_window?.Shown ?? false));
+            // Both before _tray is set, so the signature is of this very menu ("Show widget" looks at _tray).
+            var menu = MenuModel.ToNativeMenu(_menu);
+            _menuSignature = MenuModel.Signature(_menu);
+            _tray = new TrayIcon { ToolTipText = "AmpTray", Menu = menu, IsVisible = true };
+            _tray.Clicked += (_, _) => SetVisible(!AppShown);
             TrayIcon.SetIcons(this, new TrayIcons { _tray });
         }
         catch (Exception ex)
@@ -56,18 +62,38 @@ public partial class App
         _iconBitmap = null;
     }
 
-    /// <summary>The widget's right-click menu, built fresh each time so texts and checks are current.</summary>
-    private ContextMenu BuildMenu() => MenuModel.ToContextMenu(_menu);
-
+    /// <summary>
+    /// The tray's menu follows what it shows. It is replaced only when that changed: this runs with every reading of
+    /// every card, and a replaced menu makes the desktop's tray rebuild the one that is open (it flashed).
+    /// </summary>
     private void RefreshMenu()
     {
-        if (_tray != null) _tray.Menu = MenuModel.ToNativeMenu(_menu);
+        if (_tray == null) return;
+        string signature = MenuModel.Signature(_menu);
+        if (signature == _menuSignature) return;
+        _menuSignature = signature;
+        _tray.Menu = MenuModel.ToNativeMenu(_menu);
     }
 
-    private List<MenuEntry> BuildMenuModel()
+    /// <summary>
+    /// The app's menu. The tray's (no arguments) means card 1. A widget's right-click menu (<paramref name="fromWidget"/>,
+    /// built fresh each time so texts and checks are current) means that widget's card: <paramref name="card"/>, null for
+    /// card 1's widget.
+    /// </summary>
+    private List<MenuEntry> BuildMenuModel(bool fromWidget = false, CardWatch? card = null)
     {
-        MenuEntry Toggle(string text, Func<bool> get, Action<bool> set) =>
-            new() { Text = () => Loc.T(text), Checked = get, Click = () => { set(!get()); ApplySettings(); } };
+        MenuEntry Toggle(string text, Func<bool> get, Action<bool> set, Func<bool>? visible = null) =>
+            new() { Text = () => Loc.T(text), Checked = get, Visible = visible, Click = () => { set(!get()); ApplySettings(); } };
+        // What acts on one widget's look only (layout, panels, on top) is offered where there is one widget to mean: on a
+        // widget's own menu always, in the tray's while there is one card (with other cards, each card's page in Settings
+        // has them too).
+        bool PerWidget() => fromWidget || _settings.ExtraCards.Count == 0;
+        // The look these act on, found when asked: card 1's, or the card's own in the settings. Null for a card that
+        // has been removed since the menu opened, so that nothing of card 1's is changed in its place.
+        IWidgetLook? Stored() => card == null ? _settings : SettingsCard(card) is { } c ? _settings.LookOf(c) : null;
+        IWidgetLook Look() => Stored() ?? LookOf(card!);
+        MenuEntry LookToggle(string text, Func<IWidgetLook, bool> get, Action<IWidgetLook, bool> set, Func<bool>? visible = null) =>
+            Toggle(text, () => get(Look()), v => { if (Stored() is { } look) set(look, v); }, visible);
 
         var themes = new List<MenuEntry>();
         foreach (var name in AppTheme.Names)
@@ -89,29 +115,40 @@ public partial class App
             new() { Text = () => Loc.T("Clear device faults"), Visible = () => _canClear, Click = ClearDeviceFaults },
             new()
             {
-                Text = () => Loc.T("Show widget"),
-                Checked = () => _window?.Shown ?? _settings.Visible,
+                // With card 1's widget switched off the item shows and hides the other cards' widgets, and says so.
+                Text = () => MainOff ? Loc.T("Show widgets") : Loc.T("Show widget"),
+                Checked = () => MainOff ? _settings.Visible : _window?.Shown ?? _settings.Visible,
                 // Without a tray or a hotkey there is no way back to a hidden widget, so hiding is disabled there.
-                Enabled = () => _tray != null || _hotkey is { Works: true } || !(_window?.Shown ?? true),
-                Click = () => SetVisible(!(_window?.Shown ?? false)),
+                Enabled = () => _tray != null || _hotkey is { Works: true } || !(_window == null || AppShown),
+                Click = () => SetVisible(!AppShown),
             },
-            Toggle("Expanded view", () => _settings.Expanded, v => _settings.Expanded = v),
+            new() { Text = () => "", InlineNow = CardWidgetEntries },
+            card == null
+                ? Toggle("Expanded view", () => _settings.Expanded, v => _settings.Expanded = v, PerWidget)
+                : new()
+                {
+                    Text = () => Loc.T("Expanded view"),
+                    Checked = () => SettingsCard(card)?.Expanded ?? card.Card.Expanded,
+                    Visible = PerWidget,
+                    Click = () => ToggleCardExpanded(card), // as the widget's own button
+                },
             new() { Text = () => Loc.T("Show as"), ChildrenNow = ViewEntries },
             new()
             {
                 Text = () => Loc.T("Panels"),
+                Visible = PerWidget,
                 Children = new List<MenuEntry>
                 {
-                    Toggle("Wires", () => _settings.ShowWires, v => _settings.ShowWires = v),
-                    Toggle("Temperatures", () => _settings.ShowTemps, v => _settings.ShowTemps = v),
-                    Toggle("GPU", () => _settings.ShowGpu, v => _settings.ShowGpu = v),
-                    Toggle("Power graph", () => _settings.ShowGraph, v => _settings.ShowGraph = v),
-                    Toggle("Faults", () => _settings.ShowFaults, v => _settings.ShowFaults = v),
+                    LookToggle("Wires", l => l.ShowWires, (l, v) => l.ShowWires = v),
+                    LookToggle("Temperatures", l => l.ShowTemps, (l, v) => l.ShowTemps = v),
+                    LookToggle("GPU", l => l.ShowGpu, (l, v) => l.ShowGpu = v),
+                    LookToggle("Power graph", l => l.ShowGraph, (l, v) => l.ShowGraph = v),
+                    LookToggle("Faults", l => l.ShowFaults, (l, v) => l.ShowFaults = v),
                 },
             },
             new() { Text = () => Loc.T("Theme"), Children = themes },
-            MenuEntry.Separator,
-            Toggle("Always on top", () => _settings.Topmost, v => _settings.Topmost = v),
+            new() { IsSeparator = true, Text = () => "", Visible = PerWidget }, // goes with the one entry below it
+            LookToggle("Always on top", l => l.Topmost, (l, v) => l.Topmost = v, PerWidget),
             MenuEntry.Separator,
             Toggle("Log data to CSV", () => _settings.LogEnabled, v => _settings.LogEnabled = v),
             new() { Text = () => Loc.T("Open log folder"), Click = () => Shell.Open(_settings.LogFolder) },
@@ -121,6 +158,29 @@ public partial class App
             new() { Text = () => Loc.T("Settings…"), Click = () => OpenSettings(null) },
             new() { Text = () => Loc.T("Exit"), Click = ExitApp },
         };
+    }
+
+    /// <summary>One checkable "Show {card}" per other card, after card 1's show/hide entry; none without other cards.</summary>
+    private List<MenuEntry> CardWidgetEntries()
+    {
+        var entries = new List<MenuEntry>();
+        foreach (var w in _extras)
+        {
+            string id = w.Card.Id, label = w.Label;
+            entries.Add(new MenuEntry
+            {
+                Text = () => string.Format(Loc.T("Show {0}"), label),
+                Tag = id, // two cards can have the same label
+                Checked = () => _settings.ExtraCards.FirstOrDefault(c => c.Id == id)?.Shows ?? false,
+                Click = () =>
+                {
+                    if (_settings.ExtraCards.FirstOrDefault(c => c.Id == id) is not { } card) return;
+                    card.Show = !card.Shows;
+                    ApplySettings();
+                },
+            });
+        }
+        return entries;
     }
 
     /// <summary>Floating widget, window or full screen; with several screens, also which one to fill.</summary>
@@ -148,6 +208,7 @@ public partial class App
                 entries.Add(new MenuEntry
                 {
                     Text = () => Loc.F("Full screen on {0}", label),
+                    Tag = key, // the same label can come to mean another screen
                     Checked = () => _settings.View == ViewModes.FullScreen && _settings.FullScreenMonitor == key,
                     Click = () => SetView(ViewModes.FullScreen, key),
                 });
@@ -163,17 +224,21 @@ public partial class App
         if (!force && (DateTime.UtcNow - _trayStamp).TotalSeconds < 2) return;
         _trayStamp = DateTime.UtcNow;
 
+        // The main card has no fault but another card's meter has: the fault line names that card.
+        var faulty = _extras.FirstOrDefault(w => w.FaultStatus != 0);
+        string? otherFault = faulty == null ? null : Loc.T("FAULT:") + " " + faulty.Label + ": " + Names(faulty.FaultStatus);
         string text;
         if (_last == null)
         {
             text = "WireView: " + Loc.T("searching for device…");
+            if (otherFault != null) text += "\n" + otherFault;
         }
         else
         {
             var s = _last;
             string temp = double.IsNaN(s.MaxTempC) ? "" : $" · {s.MaxTempC:0.0} °C";
             string faults = s.HasActiveFault ? Loc.T("FAULT:") + " " + Names(s.FaultStatus)
-                : s.HasLoggedFault ? Loc.T("Faults logged earlier") : Loc.T("No faults");
+                : otherFault ?? (s.HasLoggedFault ? Loc.T("Faults logged earlier") : Loc.T("No faults"));
             text = "WireView: " + Loc.F("{0} W · peak wire {1} A", s.TotalPowerW.ToString("0"), s.MaxPinCurrentA.ToString("0.00")) + temp + "\n" + faults;
         }
         if (_lastGpu is GpuSnapshot g)

@@ -13,8 +13,9 @@ public interface IPlatform
     /// <summary>
     /// Serial port names (as <c>SerialPort</c> opens them) whose USB device has this vendor and
     /// product ID. May include ports that are not attached right now; the caller filters those out.
+    /// Each comes with the device's USB serial number, read from the system (never from the device).
     /// </summary>
-    IReadOnlyCollection<string> FindUsbSerialPorts(ushort vendorId, ushort productId);
+    IReadOnlyCollection<UsbSerialPort> FindUsbSerialPorts(ushort vendorId, ushort productId);
 
     /// <summary>
     /// The cross-process lock other sensor tools take around their own access to the device, or

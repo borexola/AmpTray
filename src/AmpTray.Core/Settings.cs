@@ -1,11 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 
 namespace AmpTray;
 
-public sealed class Settings
+public sealed class Settings : IWidgetLook
 {
     // Window
     public double? Left { get; set; }
@@ -35,6 +36,8 @@ public sealed class Settings
     public bool WindowMaximized { get; set; }
     public double TextScale { get; set; } = 1.0;            // 0.7 .. 1.5: the floating widget, all of it, is drawn this much larger or smaller
     public double WindowTextScale { get; set; } = 1.0;      // 0.7 .. 1.5: text against the room it has in a window or on a full screen
+    public double? SettingsWidth { get; set; }               // size the user gave the Settings window; null = DefaultSettingsSize
+    public double? SettingsHeight { get; set; }
 
     // Panels
     public bool ShowWires { get; set; } = true;
@@ -46,7 +49,23 @@ public sealed class Settings
     /// <summary>Off: the expanded view shows every panel. On: in a window or on a full screen it shows the chosen ones, which leaves the rest more room.</summary>
     public bool ExpandedUsesPanelChoices { get; set; }
     public bool ShowFps { get; set; } = true;      // top bar: FPS counter (needs the background service)
-    public int GpuIndex { get; set; } // which NVIDIA GPU, when there are several
+    public int GpuIndex { get; set; } // which NVIDIA GPU, when there are several and none is chosen by GpuId
+    public string GpuId { get; set; } = ""; // NVML UUID of the GPU chosen in Settings; "" = the one at GpuIndex
+    public string WireViewSerial { get; set; } = ""; // USB serial of the main card's WireView; "" = any meter no other card claims
+    /// <summary>Cards besides the main one; each gets the same rules, alerts and logging.</summary>
+    public List<CardSettings> ExtraCards { get; set; } = new();
+    /// <summary>
+    /// Card 1's widget (the floating widget, the window or the full screen) is wanted on screen. Off only by the switch
+    /// on card 1's page, and only while another card's widget is on; see <see cref="MainWidgetShows"/>.
+    /// </summary>
+    public bool MainWidgetShown { get; set; } = true;
+    /// <summary>Whether card 1's widget may be on screen: always while no other card shows a widget, so that at least one widget is on.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool MainWidgetShows => MainWidgetShown || ExtraCards == null || !ExtraCards.Any(c => c.Shows);
+    /// <summary>Whether card 1's widget is to be on screen now: AmpTray is shown, and so is card 1's widget.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool MainWidgetOnScreen => Visible && MainWidgetShows;
+    public bool CardsConfigured { get; set; } // set the first time two GPUs are seen; decides nothing any more (a GPU without a card always gets one), kept for older versions
     public string Monitor { get; set; } = "";      // display device name the widget lives on; "" = wherever it was left
     public int GraphWindowSeconds { get; set; } = 300;
 
@@ -81,6 +100,13 @@ public sealed class Settings
     // Automatic PC shutdown (off by default)
     public ShutdownSettings Shutdown { get; set; } = new();
 
+    // In-game overlay through RivaTuner Statistics Server (Windows; off by default). Alerts and the countdown always show while it is on.
+    public bool OverlayEnabled { get; set; }
+    public string OverlayWires { get; set; } = OverlayWiresMax; // "max": the highest wire current; "all": all six on a second line
+    public bool OverlayTemp { get; set; } = true;               // hottest WireView temperature
+    public bool OverlayGpuTemp { get; set; } = true;
+    public const string OverlayWiresMax = "max", OverlayWiresAll = "all";
+
     public const double MinOpacity = 0.05;
     public const double MinTextScale = 0.7, MaxTextScale = 1.5;
 
@@ -89,6 +115,34 @@ public sealed class Settings
 
     /// <summary>Smallest size of the window in window mode.</summary>
     public const double MinWindowWidth = 260, MinWindowHeight = 160;
+
+    /// <summary>The Settings window: its size until the user changes it, the smallest it goes, and the largest a file can ask for.</summary>
+    public const double DefaultSettingsSize = 640, MinSettingsWidth = 560, MinSettingsHeight = 460, MaxSettingsSize = 4000;
+
+    /// <summary>
+    /// One side of the Settings window as it opens: the default when the user never resized it (as it always was,
+    /// whatever the screen), otherwise the saved size, no smaller than <paramref name="min"/> and no larger than the
+    /// work area (<paramref name="room"/>, in the same units; not finite or not positive = unknown). The minimum wins on a smaller screen.
+    /// </summary>
+    public static double SettingsSideToOpen(double? saved, double min, double room)
+    {
+        if (saved is not double v || !double.IsFinite(v)) return DefaultSettingsSize;
+        double max = double.IsFinite(room) && room > 0 ? Math.Max(min, Math.Min(room, MaxSettingsSize)) : MaxSettingsSize;
+        return Math.Clamp(v, min, max);
+    }
+
+    /// <summary>
+    /// Records the size the Settings window was left at, but only when the user changed it from the size it opened
+    /// with (a whole unit or more). Returns whether anything was recorded and so has to be saved.
+    /// </summary>
+    public bool KeepSettingsSize(double openedWidth, double openedHeight, double width, double height)
+    {
+        if (!double.IsFinite(width) || !double.IsFinite(height) || width <= 0 || height <= 0) return false;
+        if (Math.Abs(width - openedWidth) < 1 && Math.Abs(height - openedHeight) < 1) return false;
+        SettingsWidth = Math.Clamp(Math.Round(width), MinSettingsWidth, MaxSettingsSize);
+        SettingsHeight = Math.Clamp(Math.Round(height), MinSettingsHeight, MaxSettingsSize);
+        return true;
+    }
 
     // SpecialFolderOption.Create: on Linux GetFolderPath returns "" while ~/.config or ~/Documents
     // does not exist yet, which would put these files in the working directory. Windows always has them.
@@ -138,19 +192,42 @@ public sealed class Settings
         s.WindowTextScale = double.IsFinite(s.WindowTextScale) ? Math.Clamp(s.WindowTextScale, MinTextScale, MaxTextScale) : 1.0;
         s.AlarmVolume = Math.Clamp(s.AlarmVolume, 5, 100);
         s.GpuIndex = Math.Max(0, s.GpuIndex);
+        s.GpuId = s.GpuId?.Trim() ?? "";
+        s.WireViewSerial = s.WireViewSerial?.Trim() ?? "";
+        s.ExtraCards = CardSettings.Normalize(s.ExtraCards, s.WireViewSerial);
+        // At least one widget is always on: with no other card showing one, card 1's is back on, for good (left off, it
+        // would hide itself again when another card's widget is switched on later).
+        if (!s.ExtraCards.Any(c => c.Shows)) s.MainWidgetShown = true;
+        s.FillCardLooks(); // after the clamps above: a card saved before looks existed takes card 1's, as it was drawn until now
         s.LogIntervalSeconds = Math.Max(0, s.LogIntervalSeconds);
         s.View = Ui.ViewModes.Normalize(s.View);
         s.FullScreenMonitor ??= "";
         s.ToggleHotkey = Ui.HotkeyCombo.Normalize(s.ToggleHotkey, OperatingSystem.IsWindows());
         s.HotkeyRequest = Math.Max(0, s.HotkeyRequest);
+        s.OverlayWires = s.OverlayWires == OverlayWiresAll ? OverlayWiresAll : OverlayWiresMax;
         s.WindowWidth = double.IsFinite(s.WindowWidth) ? Math.Clamp(s.WindowWidth, MinWindowWidth, 20000) : 960;
         s.WindowHeight = double.IsFinite(s.WindowHeight) ? Math.Clamp(s.WindowHeight, MinWindowHeight, 20000) : 540;
         if (s.WindowLeft is double wl && !double.IsFinite(wl)) s.WindowLeft = null;
         if (s.WindowTop is double wt && !double.IsFinite(wt)) s.WindowTop = null;
+        s.SettingsWidth = s.SettingsWidth is double sw && double.IsFinite(sw) ? Math.Clamp(sw, MinSettingsWidth, MaxSettingsSize) : null;
+        s.SettingsHeight = s.SettingsHeight is double sh && double.IsFinite(sh) ? Math.Clamp(sh, MinSettingsHeight, MaxSettingsSize) : null;
         // Clearing faults is never on without the risk having been accepted.
         if (!s.ClearFaultsRiskAccepted) s.AllowClearFaults = false;
         return s;
     }
+
+    /// <summary>
+    /// Every other card has a look of its own: one without (saved before looks existed, or just added) gets a copy of
+    /// card 1's as it is now. A stored look is brought into range.
+    /// </summary>
+    public void FillCardLooks()
+    {
+        foreach (var card in ExtraCards)
+            card.Look = card.Look == null ? WidgetLook.From(this) : WidgetLook.Normalize(card.Look);
+    }
+
+    /// <summary>The look of a card: card 1's (null) is these settings, another card's is its own.</summary>
+    public IWidgetLook LookOf(CardSettings? card) => card == null ? this : card.Look ??= WidgetLook.From(this);
 
     /// <summary>Early builds were called "WireView Widget"; carry their settings over once.</summary>
     private static void MigrateFromOldName()

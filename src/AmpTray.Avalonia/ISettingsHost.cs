@@ -20,6 +20,8 @@ public interface ISettingsHost
     bool ServiceSettingsWritable { get; }
     bool StartupEnabled { get; set; }
     string LogStatus { get; }
+    /// <summary>The NVIDIA GPUs found, for the picker; empty without a driver.</summary>
+    System.Collections.Generic.IReadOnlyList<Gpu.GpuInfo> Gpus { get; }
     /// <summary>The key combo that shows and hides the widget.</summary>
     Ui.HotkeyController Hotkey { get; }
     bool AlarmAvailable { get; }
@@ -27,4 +29,10 @@ public interface ISettingsHost
     bool TrayAvailable { get; }
     /// <summary>A release found by a manual check: show it on the widget and in the tray menu as well.</summary>
     void ShowUpdate(UpdateInfo info);
+    /// <summary>A meter whose power follows another GPU than its card's: (meter serial, GPU uuid), or null. Only a suggestion.</summary>
+    (string Serial, string GpuUuid)? PairingSuggestion { get; }
+    /// <summary>The serial of the meter card 1 is reading now, "" when none: with card 1 on "Any" that meter counts as card 1's.</summary>
+    string MainMeterInUse { get; }
+    /// <summary>Whether a card is reading this meter now (its port is open). Asked of what the app already knows: nothing goes to a meter.</summary>
+    bool MeterConnected(string serial);
 }

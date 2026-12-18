@@ -1,6 +1,8 @@
 using System;
 using System.IO;
+using System.Linq;
 using AmpTray.Linux;
+using AmpTray.Platform;
 using Xunit;
 
 namespace AmpTray.Tests;
@@ -23,7 +25,13 @@ public class UsbSerialTests
         string acmDev = Dir(sys, "devices/pci0000:00/0000:00:14.0/usb1/1-2");
         File.WriteAllText(Path.Combine(acmDev, "idVendor"), "0483\n");
         File.WriteAllText(Path.Combine(acmDev, "idProduct"), "5740\n");
+        File.WriteAllText(Path.Combine(acmDev, "serial"), "1A2B3C4D5E6F\n");
         Directory.CreateSymbolicLink(Path.Combine(Dir(acmDev, "1-2:1.0/tty/ttyACM0"), "device"), "../../../1-2:1.0");
+
+        string acmDev1 = Dir(sys, "devices/pci0000:00/0000:00:14.0/usb1/1-4");
+        File.WriteAllText(Path.Combine(acmDev1, "idVendor"), "0483\n");
+        File.WriteAllText(Path.Combine(acmDev1, "idProduct"), "5740\n");
+        Directory.CreateSymbolicLink(Path.Combine(Dir(acmDev1, "1-4:1.0/tty/ttyACM1"), "device"), "../../../1-4:1.0");
 
         string usbDev = Dir(sys, "devices/pci0000:00/0000:00:14.0/usb1/1-3");
         File.WriteAllText(Path.Combine(usbDev, "idVendor"), "1a86\n");
@@ -34,11 +42,13 @@ public class UsbSerialTests
 
         string cls = Dir(sys, "class/tty");
         Directory.CreateSymbolicLink(Path.Combine(cls, "ttyACM0"), "../../devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.0/tty/ttyACM0");
+        Directory.CreateSymbolicLink(Path.Combine(cls, "ttyACM1"), "../../devices/pci0000:00/0000:00:14.0/usb1/1-4/1-4:1.0/tty/ttyACM1");
         Directory.CreateSymbolicLink(Path.Combine(cls, "ttyUSB0"), "../../devices/pci0000:00/0000:00:14.0/usb1/1-3/1-3:1.0/ttyUSB0/tty/ttyUSB0");
         Directory.CreateSymbolicLink(Path.Combine(cls, "ttyS0"), "../../devices/platform/serial8250/tty/ttyS0");
 
-        Assert.Equal(new[] { "/dev/ttyACM0" }, UsbSerial.Find(cls, "/dev", 0x0483, 0x5740));
-        Assert.Equal(new[] { "/dev/ttyUSB0" }, UsbSerial.Find(cls, "/dev", 0x1A86, 0x7523));
+        Assert.Equal(new[] { new UsbSerialPort("/dev/ttyACM0", "1A2B3C4D5E6F"), new UsbSerialPort("/dev/ttyACM1", "") },
+                     UsbSerial.Find(cls, "/dev", 0x0483, 0x5740).OrderBy(p => p.Port));
+        Assert.Equal(new[] { new UsbSerialPort("/dev/ttyUSB0", "") }, UsbSerial.Find(cls, "/dev", 0x1A86, 0x7523));
         Assert.Empty(UsbSerial.Find(cls, "/dev", 0x0483, 0x0001));
         Assert.Empty(UsbSerial.Find(Path.Combine(sys, "missing"), "/dev", 0x0483, 0x5740));
     }

@@ -22,6 +22,8 @@ namespace AmpTray;
 public static class TopmostKeeper
 {
     private static readonly List<Window> Windows = new();
+    /// <summary>Windows kept on top whatever <see cref="Enabled"/> says: the widgets of cards besides card 1, each by its own choice.</summary>
+    private static readonly HashSet<Window> Always = new();
     private static DispatcherTimer? _timer;
     private static IntPtr _hook;
     private static WinEventDelegate? _callback; // kept alive for as long as the hook exists
@@ -39,18 +41,30 @@ public static class TopmostKeeper
         {
             if (_enabled == value) return;
             _enabled = value;
-            if (value && Windows.Count > 0) { EnsureRunning(); ReassertAll(); }
+            if (ShouldRun) { EnsureRunning(); ReassertAll(); }
             else StopRunning();
         }
     }
 
-    /// <summary>Keeps <paramref name="w"/> on top (while <see cref="Enabled"/>) until <see cref="Unregister"/> or it closes.</summary>
-    public static void Register(Window w)
+    /// <summary>Something to keep on top right now: a registered window while enabled, or one that is kept on top regardless.</summary>
+    private static bool ShouldRun => Always.Count > 0 || (_enabled && Windows.Count > 0);
+
+    private static bool Kept(Window w) => _enabled || Always.Contains(w);
+
+    /// <summary>
+    /// Keeps <paramref name="w"/> on top (while <see cref="Enabled"/>, or whatever it says with <paramref name="always"/>)
+    /// until <see cref="Unregister"/> or it closes.
+    /// </summary>
+    public static void Register(Window w, bool always = false)
     {
-        if (Windows.Contains(w)) return;
-        Windows.Add(w);
-        w.Closed += OnClosed;
-        if (!_enabled) return;
+        if (always) Always.Add(w);
+        if (!Windows.Contains(w))
+        {
+            Windows.Add(w);
+            w.Closed += OnClosed;
+        }
+        else if (!always) return;
+        if (!Kept(w)) return;
         EnsureRunning();
         Reassert(w);
     }
@@ -59,7 +73,8 @@ public static class TopmostKeeper
     {
         w.Closed -= OnClosed;
         Windows.Remove(w);
-        if (Windows.Count == 0) StopRunning();
+        Always.Remove(w);
+        if (!ShouldRun) StopRunning();
     }
 
     private static void OnClosed(object? sender, EventArgs e)
@@ -108,7 +123,7 @@ public static class TopmostKeeper
 
     private static void Reassert(Window w)
     {
-        if (!_enabled || !w.IsVisible) return;
+        if (!Kept(w) || !w.IsVisible) return;
         var hwnd = new WindowInteropHelper(w).Handle;
         if (hwnd == IntPtr.Zero || !IsCovered(hwnd)) return;
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);

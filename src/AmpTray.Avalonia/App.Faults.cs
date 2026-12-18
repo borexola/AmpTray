@@ -59,18 +59,41 @@ public partial class App
     /// Brings the alert up to date with the device's faults and the user's own rules. Called for every
     /// reading of the device or the GPU, and when the device goes away.
     /// </summary>
-    private void UpdateAlerts(bool deviceFresh, bool gpuFresh)
+    private void UpdateAlerts(bool deviceFresh, bool gpuFresh, CardWatch? extra = null, bool extraDeviceFresh = false, bool extraGpuFresh = false)
     {
         var now = DateTime.Now;
         // A GPU reading older than a few polls is stale (driver hiccup); don't let it keep an alert alive.
         var gpu = _lastGpu != null && (now - _lastGpu.Timestamp).TotalSeconds < 10 ? _lastGpu : null;
         var before = _raised;
-        _raised = _customAlerts.Evaluate(_last, gpu, now, _settings.CustomAlerts, deviceFresh, gpuFresh);
-        _window?.SetAlertedTemps(AlertMonitor.AlertedTemps(_raised, _settings.CustomAlerts, _last));
+        var mine = _customAlerts.Evaluate(_last, gpu, now, _settings.CustomAlerts, deviceFresh, gpuFresh);
+        _window?.SetAlertedTemps(AlertMonitor.AlertedTemps(mine, _settings.CustomAlerts, _last)); // the cells shown are the main card's
+        if (_extras.Count > 0)
+        {
+            string label = MainLabel;
+            mine = mine.Select(a => a with { Text = label + ": " + a.Text }).ToList();
+        }
+        // Every card's timers run on each call so their gap checks happen; only the card that read counts it as fresh.
+        var all = new List<ActiveAlert>(mine);
+        foreach (var w in _extras)
+        {
+            var theirs = w.EvaluateAlerts(now, _settings.CustomAlerts, w == extra && extraDeviceFresh, w == extra && extraGpuFresh);
+            all.AddRange(theirs);
+            if (_cardWidgets.TryGetValue(w, out var win))
+            {
+                // The rule ids came back as "card/rule": the cells alerted on its widget are its own.
+                string prefix = w.Card.Id + "/";
+                var own = theirs.Select(a => a.Id.StartsWith(prefix, StringComparison.Ordinal) ? a with { Id = a.Id[prefix.Length..] } : a).ToList();
+                win.SetAlertedTemps(AlertMonitor.AlertedTemps(own, _settings.CustomAlerts, w.Last));
+            }
+        }
+        _raised = all;
 
         // A fault stays what it was while the device is away: it has not been seen to clear.
         ushort active = _faultStatus;
-        var keys = SensorSnapshot.Decode(active).Select(AlertTracker.FaultKey).Concat(_raised.Select(a => AlertTracker.RuleKey(a.Id))).ToList();
+        // The other meters' faults are read once: their pollers may change them while this runs.
+        var others = _extras.Select(w => (Card: w, Faults: w.FaultStatus)).ToList();
+        var keys = SensorSnapshot.Decode(active).Select(AlertTracker.FaultKey).Concat(_raised.Select(a => AlertTracker.RuleKey(a.Id)))
+            .Concat(others.SelectMany(o => SensorSnapshot.Decode(o.Faults).Select(f => o.Card.Card.Id + "/" + AlertTracker.FaultKey(f)))).ToList();
         var change = _alerts.Update(keys);
 
         ushort fresh = 0;
@@ -81,6 +104,15 @@ public partial class App
         _lastLoggedFaults = active;
         if (fresh != 0 && _settings.Notify)
             Notifier.Send(Loc.T("WireView fault"), Names(fresh), Notifier.Urgency.Critical, 5000);
+        foreach (var (w, faults) in others)
+        {
+            ushort wf = 0;
+            foreach (var f in SensorSnapshot.Decode(faults))
+                if (change.Fresh.Contains(w.Card.Id + "/" + AlertTracker.FaultKey(f))) wf |= (ushort)(1 << (int)f);
+            if (wf == 0) continue;
+            AppLog.Warn("fault", "raised", $"Fault reported ({w.Label}): " + Names(wf), ("status", $"0x{faults:X4}"), ("card", w.Card.Id));
+            if (_settings.Notify) Notifier.Send(Loc.T("WireView fault"), w.Label + ": " + Names(wf), Notifier.Urgency.Critical, 5000);
+        }
 
         foreach (var a in _raised.Where(a => change.Fresh.Contains(AlertTracker.RuleKey(a.Id))))
         {
@@ -94,9 +126,13 @@ public partial class App
 
         if (change.Unacknowledged)
         {
-            string message = AlertMessage(active);
+            string message = AlertMessage(active, others);
             if (!_alerting) StartAlert(message, raise: true);
-            else if (message != _alertMessage) { _alertMessage = message; _window?.ShowAlert(message, _settings.FlashWidget); }
+            else if (message != _alertMessage)
+            {
+                _alertMessage = message;
+                foreach (var win in AllWidgets) win.ShowAlert(message, _settings.FlashWidget);
+            }
         }
         else if (_alerting)
         {
@@ -104,20 +140,26 @@ public partial class App
         }
     }
 
-    /// <summary>Everything that is alerting: the faults, then the user's own alerts.</summary>
-    private string AlertMessage(ushort faults) =>
-        string.Join(", ", SensorSnapshot.Decode(faults).Select(SensorSnapshot.Describe).Concat(_raised.Select(a => a.Text)));
+    /// <summary>Everything that is alerting: the faults (the main card's, then the other cards'), then the user's own alerts.</summary>
+    private string AlertMessage(ushort faults, IReadOnlyList<(CardWatch Card, ushort Faults)> others) =>
+        string.Join(", ", SensorSnapshot.Decode(faults).Select(SensorSnapshot.Describe)
+            .Concat(others.SelectMany(o => SensorSnapshot.Decode(o.Faults).Select(f => o.Card.Label + ": " + SensorSnapshot.Describe(f))))
+            .Concat(_raised.Select(a => a.Text)));
 
     private void StartAlert(string message, bool raise)
     {
         _alerting = true;
         _alertMessage = message;
-        _window?.HideAlert();
-        _window?.ShowAlert(message, _settings.FlashWidget);
+        foreach (var win in AllWidgets)
+        {
+            win.HideAlert();
+            win.ShowAlert(message, _settings.FlashWidget);
+        }
         if (_settings.SoundAlarm) _alarm.Start(_settings.AlarmVolume); else _alarm.Stop();
         // Alarm and notification work with the widget hidden; this option additionally un-hides and raises the widget.
         if (raise && _settings.BringToFront && _window != null)
         {
+            WantMainWidget(); // as with AmpTray hidden: the alert brings card 1's widget back, and it stays
             if (!_window.Shown) SetVisible(true);
             _window.BringToFront();
         }
@@ -130,7 +172,7 @@ public partial class App
         _alerting = false;
         _testing = false;
         _testTimer?.Stop();
-        _window?.HideAlert();
+        foreach (var win in AllWidgets) win.HideAlert();
         _alarm.Stop();
         RefreshMenu();
         UpdateTray(force: true);

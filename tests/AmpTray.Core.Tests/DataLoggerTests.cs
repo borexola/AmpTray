@@ -76,6 +76,38 @@ public class DataLoggerTests : IDisposable
     }
 
     [Fact]
+    public void Another_card_writes_its_own_file()
+    {
+        using var card = new DataLogger("5080");
+        card.Write(Snap.Make(at: T0), null, _dir.Path, 0);
+        Assert.Equal(_dir.File("wireview_5080_2026-01-02.csv"), card.CurrentFile);
+        Assert.Null(card.LastError);
+
+        using var main = new DataLogger();
+        main.Write(Snap.Make(at: T0), null, _dir.Path, 0);
+        Assert.Equal(_dir.File("wireview_2026-01-02.csv"), main.CurrentFile);
+        Assert.Equal(2, Lines(card.CurrentFile!).Length);
+        Assert.Equal(2, Lines(main.CurrentFile!).Length);
+    }
+
+    [Fact]
+    public void A_card_without_a_meter_logs_gpu_rows_with_the_same_columns()
+    {
+        using var log = new DataLogger("5080");
+        log.WriteGpuOnly(new GpuSnapshot { Timestamp = T0, TempC = 50, PowerW = 120 }, _dir.Path, 0);
+        Assert.Null(log.LastError);
+        var lines = Lines(log.CurrentFile!);
+        Assert.Equal(2, lines.Length);
+        Assert.Equal(lines[0].Count(ch => ch == ','), lines[1].Count(ch => ch == ','));
+        var header = lines[0].Split(',');
+        var row = lines[1].Split(',');
+        Assert.Equal("2026-01-02 03:04:05.678", row[0]);
+        Assert.All(row[1..28], cell => Assert.Equal("", cell));
+        Assert.Equal("50", row[Array.IndexOf(header, "gpu_temp_c")]);
+        Assert.Equal("120.0", row[Array.IndexOf(header, "gpu_power_w")]);
+    }
+
+    [Fact]
     public void A_file_with_a_foreign_header_is_left_alone_and_a_sibling_is_used()
     {
         File.WriteAllText(_dir.File("wireview_2026-01-02.csv"), "time,watts\n1,2\n");

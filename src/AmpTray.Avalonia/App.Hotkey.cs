@@ -51,7 +51,10 @@ public partial class App
     /// <summary>Hidden, with neither a hotkey nor a tray icon: nothing would bring it back.</summary>
     private void ShowIfLost()
     {
-        if (!TrayAvailable && _window is { Shown: false }) SetVisible(true);
+        if (TrayAvailable || _window is not { Shown: false }) return;
+        // Card 1's widget switched off and no other card's on screen either: it is card 1's that comes back.
+        if (!System.Linq.Enumerable.Any(_cardWidgets.Values, w => w.Shown)) WantMainWidget();
+        SetVisible(true);
     }
 
     /// <summary>The hotkey: what a click on the tray icon does, but the game or app in front keeps the keyboard.</summary>
@@ -59,6 +62,6 @@ public partial class App
     {
         if (_window == null) return;
         bool minimized = OperatingSystem.IsLinux() && _window.Surface.TryGetPlatformHandle() is { HandleDescriptor: "XID" } h && X11Hotkey.IsMinimized((uint)h.Handle);
-        SetVisible(!_window.Shown || minimized, quietly: true);
+        SetVisible(!AppShown || (minimized && !MainOff), quietly: true);
     }
 }

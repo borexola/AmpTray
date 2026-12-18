@@ -222,6 +222,24 @@ public class ShutdownMonitorTests
     }
 
     [Fact]
+    public void Resetting_the_gpu_rule_restarts_its_timer_and_keeps_the_device_rules()
+    {
+        var m = new ShutdownMonitor { MaxGap = TimeSpan.FromMinutes(5) };
+        var cfg = new ShutdownSettings { Enabled = true, TempRule = true, TempSensor = 0, TempAboveC = 80, TempMinutes = 2,
+            WireRule = false, FaultRule = false, PowerRule = false, GpuTempRule = true, GpuTempAboveC = 95, GpuTempMinutes = 2 };
+        var hot = new GpuSnapshot { TempC = 97 };
+        for (int t = 0; t <= 50; t += 5) m.Evaluate(Snap.Make(tempIn: 95), hot, T0.AddSeconds(t), cfg, true, true);
+        var before = m.Evaluate(Snap.Make(tempIn: 95), hot, T0.AddSeconds(50), cfg, false, false);
+        Assert.Equal(TimeSpan.FromSeconds(70), before.Pending.Single(p => p.Rule == ShutdownRule.GpuTemperature).Remaining);
+
+        // The main card now shows another GPU: what was timed belonged to the last one.
+        m.Reset(ShutdownRule.GpuTemperature);
+        var after = m.Evaluate(Snap.Make(tempIn: 95), hot, T0.AddSeconds(55), cfg, true, true);
+        Assert.Equal(TimeSpan.FromMinutes(2), after.Pending.Single(p => p.Rule == ShutdownRule.GpuTemperature).Remaining);
+        Assert.Equal(TimeSpan.FromSeconds(65), after.Pending.Single(p => p.Rule == ShutdownRule.Temperature).Remaining);
+    }
+
+    [Fact]
     public void Losing_the_device_drops_device_rules_after_the_clear_grace()
     {
         var m = new ShutdownMonitor { MaxGap = TimeSpan.FromMinutes(5) };

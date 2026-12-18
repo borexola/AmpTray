@@ -103,7 +103,8 @@ public static class Program
             }
         }
 
-        using (var gpu = new GpuPoller(500))
+        var cfg = ServiceSettings.Load();
+        using (var gpu = new GpuPoller(500, cfg.GpuIndex, cfg.GpuId))
         {
             using var got = new ManualResetEventSlim();
             GpuSnapshot? snap = null;
@@ -113,6 +114,9 @@ public static class Program
             Console.WriteLine(gpu.Available && snap != null
                 ? $"GPU: {snap.Name} (driver {snap.DriverVersion}), {snap.TempC:F0} C, {snap.PowerW:F0} W of {snap.PowerLimitW:F0} W, load {snap.LoadPct:F0} %"
                 : $"GPU: not available ({gpu.Unavailable ?? "no sample yet"})");
+            if (gpu.Gpus.Count > 1)
+                foreach (var g in gpu.Gpus)
+                    Console.WriteLine($"  {(g.Uuid == snap?.Uuid ? "*" : " ")} {g.Label} ({g.Uuid})");
         }
         return rc;
     }

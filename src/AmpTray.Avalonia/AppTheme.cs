@@ -73,6 +73,27 @@ public static class AppTheme
 
     public static IBrush BrushOf(string key) => new ImmutableSolidColorBrush(ColorOf(key, Colors.Magenta));
 
+    /// <summary>
+    /// As <see cref="BrushOf(string)"/>, for something drawn on a widget: another card's widget keeps the shades that follow
+    /// its own opacity in its window (<see cref="SetPanelAlpha(WidgetWindow, double)"/>); card 1's are the application's.
+    /// </summary>
+    public static IBrush BrushOf(Visual from, string key) =>
+        global::Avalonia.Controls.TopLevel.GetTopLevel(from) is WidgetWindow { OwnColours: true } w && w.Resources.TryGetValue(key, out var v) && v is ISolidColorBrush b
+            ? new ImmutableSolidColorBrush(b.Color)
+            : BrushOf(key);
+
+    /// <summary>
+    /// The panel alpha of one widget only (a card besides card 1): the four brushes that follow the alpha go into that
+    /// window's own resources, over the application's, so each card's widget has its own opacity.
+    /// </summary>
+    public static void SetPanelAlpha(WidgetWindow window, double alpha)
+    {
+        alpha = Math.Clamp(alpha, 0, 1);
+        foreach (var (key, argb) in Derive(_applied ?? new ThemeColors(), alpha))
+            if (key is "PanelFadeBrush" or "TrackBrush" or "TextSecondary" or "TextMuted")
+                window.Resources[key] = new ImmutableSolidColorBrush(Color.FromUInt32(argb));
+    }
+
     public static Color Parse(string? hex, Color fallback)
     {
         if (hex != null && Color.TryParse(hex.Trim(), out var c)) return c;

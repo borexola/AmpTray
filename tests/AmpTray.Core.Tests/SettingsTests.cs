@@ -26,6 +26,14 @@ public class SettingsNormalizeTests
     }
 
     [Fact]
+    public void A_missing_or_padded_gpu_id_is_cleaned_up()
+    {
+        Assert.Equal("", Settings.Normalize(new Settings { GpuId = null! }).GpuId);
+        Assert.Equal("GPU-1", Settings.Normalize(new Settings { GpuId = " GPU-1 " }).GpuId);
+        Assert.Equal("", new Settings().GpuId); // nothing chosen: the GPU at GpuIndex, as before
+    }
+
+    [Fact]
     public void Non_finite_opacity_and_missing_objects_fall_back()
     {
         var s = Settings.Normalize(new Settings { Opacity = double.NaN, CustomColors = null!, Shutdown = null!, LogFolder = "  " });
@@ -33,6 +41,108 @@ public class SettingsNormalizeTests
         Assert.NotNull(s.CustomColors);
         Assert.NotNull(s.Shutdown);
         Assert.Equal(Settings.DefaultLogFolder, s.LogFolder);
+    }
+
+    [Fact]
+    public void Card_1s_widget_is_shown_unless_switched_off_with_other_cards_and_stays_out_of_the_service_file()
+    {
+        // A file from before the switch existed: shown, as an upgrade must find it.
+        var old = System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"PollMs\": 1000}")!;
+        Settings.Normalize(old);
+        Assert.True(old.MainWidgetShown);
+        Assert.True(old.MainWidgetOnScreen);
+
+        // One card: the switch cannot keep the widget away, so the rule is "AmpTray is shown".
+        Assert.True(new Settings { MainWidgetShown = false }.MainWidgetShows); // also before Normalize has put the switch back
+        var one = Settings.Normalize(new Settings { MainWidgetShown = false });
+        Assert.True(one.MainWidgetShown); // back on: there is no switch without other cards
+        Assert.True(one.MainWidgetShows);
+        Assert.True(one.MainWidgetOnScreen);
+        one.Visible = false;
+        Assert.False(one.MainWidgetOnScreen);
+
+        // With another card the switch decides, while AmpTray is shown.
+        var two = Settings.Normalize(new Settings { MainWidgetShown = false, ExtraCards = { new CardSettings { GpuId = "GPU-b", Show = true } } });
+        Assert.False(two.MainWidgetShown);
+        Assert.False(two.MainWidgetShows);
+        Assert.False(two.MainWidgetOnScreen);
+        two.MainWidgetShown = true;
+        Assert.True(two.MainWidgetOnScreen);
+        two.Visible = false;
+        Assert.False(two.MainWidgetOnScreen);
+        // The last other card removed: card 1's widget is back.
+        two.Visible = true;
+        two.MainWidgetShown = false;
+        two.ExtraCards.Clear();
+        Assert.True(two.MainWidgetOnScreen);
+
+        // Saved and read back; never in the service's file, and not written as a computed value.
+        string saved = System.Text.Json.JsonSerializer.Serialize(new Settings { MainWidgetShown = false });
+        Assert.Contains("\"MainWidgetShown\":false", saved);
+        Assert.DoesNotContain("MainWidgetShows", saved);
+        Assert.DoesNotContain("MainWidgetOnScreen", saved);
+        Assert.False(System.Text.Json.JsonSerializer.Deserialize<Settings>(saved)!.MainWidgetShown);
+        Assert.DoesNotContain("MainWidget", System.Text.Json.JsonSerializer.Serialize(ServiceSettings.FromUser(new Settings { MainWidgetShown = false })));
+    }
+
+    [Fact]
+    public void Card_1s_widget_comes_back_on_for_good_when_no_other_card_shows_one()
+    {
+        // No other cards.
+        var s = Settings.Normalize(new Settings { MainWidgetShown = false });
+        Assert.True(s.MainWidgetShown);
+        // A card with neither GPU nor meter is dropped, and does not count.
+        Assert.True(Settings.Normalize(new Settings { MainWidgetShown = false, ExtraCards = { new CardSettings() } }).MainWidgetShown);
+
+        // Other cards, none showing a widget: a GPU-only card (off by default) and one switched off.
+        var none = Settings.Normalize(new Settings
+        {
+            MainWidgetShown = false,
+            ExtraCards = { new CardSettings { GpuId = "GPU-b" }, new CardSettings { WireViewSerial = "S2", Show = false } },
+        });
+        Assert.True(none.MainWidgetShown);
+        Assert.True(none.MainWidgetOnScreen);
+
+        // One showing (switched on, or a meter card by default): the choice is kept.
+        var on = Settings.Normalize(new Settings { MainWidgetShown = false, ExtraCards = { new CardSettings { GpuId = "GPU-b", Show = true } } });
+        Assert.False(on.MainWidgetShown);
+        var meter = Settings.Normalize(new Settings { MainWidgetShown = false, ExtraCards = { new CardSettings { WireViewSerial = "S2" } } });
+        Assert.False(meter.MainWidgetShown);
+        Assert.False(meter.MainWidgetOnScreen);
+
+        // Card 1 off, the one card that showed a widget removed, and a card for the freed GPU added with its widget off
+        // (as the app does): card 1 is on at once, and stays on when that card's widget is switched on later.
+        meter.ExtraCards.Clear();
+        meter.ExtraCards.Add(new CardSettings { GpuId = "GPU-b" });
+        Assert.True(meter.MainWidgetShows); // already, before anything is normalized
+        Settings.Normalize(meter);
+        Assert.True(meter.MainWidgetShown);
+        meter.ExtraCards[0].Show = true;
+        Assert.True(Settings.Normalize(meter).MainWidgetOnScreen);
+
+        // The last showing card switched off while card 1 is off: card 1 is back.
+        on.ExtraCards[0].Show = false;
+        Assert.True(on.MainWidgetShows);
+        Assert.True(Settings.Normalize(on).MainWidgetShown);
+    }
+
+    [Fact]
+    public void The_in_game_overlay_is_off_until_chosen_and_stays_out_of_the_service_file()
+    {
+        // A file from before the overlay existed has none of these: the defaults are what an upgrade gets.
+        var s = System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"PollMs\": 1000}")!;
+        Settings.Normalize(s);
+        Assert.False(s.OverlayEnabled);
+        Assert.Equal("max", s.OverlayWires);
+        Assert.True(s.OverlayTemp);
+        Assert.True(s.OverlayGpuTemp);
+
+        Assert.Equal("all", Settings.Normalize(new Settings { OverlayWires = "all" }).OverlayWires);
+        Assert.Equal("max", Settings.Normalize(new Settings { OverlayWires = "ALL" }).OverlayWires);
+        Assert.Equal("max", Settings.Normalize(new Settings { OverlayWires = null! }).OverlayWires);
+
+        string json = System.Text.Json.JsonSerializer.Serialize(ServiceSettings.FromUser(new Settings { OverlayEnabled = true }));
+        Assert.DoesNotContain("Overlay", json);
     }
 
     [Fact]
@@ -197,6 +307,63 @@ public class SettingsFileTests : IDisposable
     }
 
     [Fact]
+    public void The_settings_window_size_is_absent_until_the_user_resizes_it()
+    {
+        // A file written by 0.0.21 has neither member.
+        File.WriteAllText(Settings.FilePath, """{ "PollMs": 500, "WindowWidth": 800, "ThemeName": "Ember" }""");
+        var old = Settings.Load();
+        Assert.Null(old.SettingsWidth);
+        Assert.Null(old.SettingsHeight);
+        Assert.Equal(Settings.DefaultSettingsSize, Settings.SettingsSideToOpen(old.SettingsWidth, Settings.MinSettingsWidth, 300)); // today's size, on any screen
+
+        // A window closed at the size it opened with records nothing; one the user resized does.
+        Assert.False(old.KeepSettingsSize(640, 640, 640.4, 639.8));
+        Assert.Null(old.SettingsWidth);
+        Assert.True(old.KeepSettingsSize(640, 640, 900.3, 640));
+        Assert.Equal(900, old.SettingsWidth);
+        Assert.Equal(640, old.SettingsHeight);
+        Assert.False(old.KeepSettingsSize(640, 640, double.NaN, 700));
+        Assert.Equal(900, old.SettingsWidth);
+    }
+
+    [Fact]
+    public void A_saved_settings_window_size_round_trips_and_is_clamped_on_load()
+    {
+        new Settings { SettingsWidth = 1100, SettingsHeight = 900 }.Save();
+        var loaded = Settings.Load();
+        Assert.Equal(1100, loaded.SettingsWidth);
+        Assert.Equal(900, loaded.SettingsHeight);
+
+        File.WriteAllText(Settings.FilePath, """{ "SettingsWidth": 5, "SettingsHeight": 99999 }""");
+        loaded = Settings.Load();
+        Assert.Equal(Settings.MinSettingsWidth, loaded.SettingsWidth);
+        Assert.Equal(Settings.MaxSettingsSize, loaded.SettingsHeight);
+
+        File.WriteAllText(Settings.FilePath, """{ "SettingsWidth": null, "SettingsHeight": 700 }""");
+        loaded = Settings.Load();
+        Assert.Null(loaded.SettingsWidth);
+        Assert.Equal(700, loaded.SettingsHeight);
+
+        var odd = Settings.Normalize(new Settings { SettingsWidth = double.NaN, SettingsHeight = double.PositiveInfinity });
+        Assert.Null(odd.SettingsWidth);
+        Assert.Null(odd.SettingsHeight);
+
+        // As it opens: never below the minimum, never above the work area of the screen (when that is known).
+        Assert.Equal(1000, Settings.SettingsSideToOpen(1100, Settings.MinSettingsWidth, 1000));
+        Assert.Equal(1100, Settings.SettingsSideToOpen(1100, Settings.MinSettingsWidth, 1920));
+        Assert.Equal(Settings.MinSettingsHeight, Settings.SettingsSideToOpen(900, Settings.MinSettingsHeight, 400)); // a screen smaller than the minimum
+        Assert.Equal(900, Settings.SettingsSideToOpen(900, Settings.MinSettingsHeight, double.NaN));
+    }
+
+    [Fact]
+    public void The_settings_window_size_stays_out_of_the_service_file()
+    {
+        string json = System.Text.Json.JsonSerializer.Serialize(ServiceSettings.FromUser(new Settings { SettingsWidth = 1100, SettingsHeight = 900 }));
+        Assert.DoesNotContain("SettingsWidth", json);
+        Assert.DoesNotContain("SettingsHeight", json);
+    }
+
+    [Fact]
     public void Settings_from_the_old_product_name_are_carried_over_once()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Settings.LegacyFilePath)!);
@@ -221,11 +388,19 @@ public class ServiceSettingsTests : IDisposable
     [Fact]
     public void FromUser_copies_what_the_service_needs()
     {
-        var user = new Settings { PollMs = 500, GpuIndex = 1, LogEnabled = true, LogIntervalSeconds = 5, LogFolder = @"C:\logs" };
+        var user = new Settings { PollMs = 500, GpuIndex = 1, GpuId = "GPU-abc", WireViewSerial = "W1", LogEnabled = true, LogIntervalSeconds = 5, LogFolder = @"C:\logs" };
+        user.ExtraCards.Add(new CardSettings { Id = "c1", GpuId = "GPU-x" });
         user.Shutdown.Enabled = true;
         var svc = ServiceSettings.FromUser(user);
         Assert.Equal(500, svc.PollMs);
         Assert.Equal(1, svc.GpuIndex);
+        Assert.Equal("GPU-abc", svc.GpuId);
+        Assert.Equal("W1", svc.WireViewSerial);
+        var card = Assert.Single(svc.ExtraCards);
+        Assert.True(CardSettings.SameList(user.ExtraCards, svc.ExtraCards));
+        Assert.Equal("c1", card.Id);
+        Assert.Equal("GPU-x", card.GpuId);
+        Assert.NotSame(user.ExtraCards[0], svc.ExtraCards[0]);
         Assert.True(svc.LogEnabled);
         Assert.Equal(5, svc.LogIntervalSeconds);
         Assert.Equal(@"C:\logs", svc.LogFolder);
@@ -254,8 +429,11 @@ public class ServiceSettingsTests : IDisposable
         Directory.CreateDirectory(ServiceSettings.Folder);
         File.WriteAllText(ServiceSettings.FilePath, "garbage");
         Assert.Equal(1000, ServiceSettings.Load().PollMs);
-        File.WriteAllText(ServiceSettings.FilePath, "{\"PollMs\": 1, \"LogFolder\": \"\", \"Shutdown\": null}");
+        File.WriteAllText(ServiceSettings.FilePath, "{\"PollMs\": 1, \"LogFolder\": \"\", \"Shutdown\": null, \"GpuId\": null, \"WireViewSerial\": null, \"ExtraCards\": null}");
         var s = ServiceSettings.Load();
+        Assert.Equal("", s.GpuId);
+        Assert.Empty(s.ExtraCards);
+        Assert.Equal("", s.WireViewSerial);
         Assert.Equal(250, s.PollMs);
         Assert.Equal(Path.Combine(ServiceSettings.Folder, "Logs"), s.LogFolder);
         Assert.NotNull(s.Shutdown);

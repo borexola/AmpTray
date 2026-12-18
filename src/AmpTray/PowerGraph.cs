@@ -43,7 +43,7 @@ public sealed class PowerGraph : FrameworkElement
 
         var line = Res("GraphBrush");
         var grid = Res("DividerBrush");
-        var muted = Res("TextMuted");
+        var muted = Theme.BrushOf(this, "TextMuted");
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
 
         DateTime now = DateTime.Now;
@@ -149,7 +149,7 @@ public sealed class PowerGraph : FrameworkElement
         dc.DrawLine(cursorPen, new Point(cx, 0), new Point(cx, ph));
 
         var text = Res("TextPrimary");
-        var muted = Res("TextMuted");
+        var muted = Theme.BrushOf(this, "TextMuted");
         var lines = new List<FormattedText>();
         if (cable is { } c)
         {

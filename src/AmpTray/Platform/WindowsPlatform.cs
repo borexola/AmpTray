@@ -19,12 +19,14 @@ public sealed class WindowsPlatform : IPlatform
 
     /// <summary>
     /// COM port names recorded under the USB enumerator for this VID/PID, including variants such as
-    /// "...&amp;MI_00" (composite) or "...&amp;REV_0200". The registry also remembers unplugged devices.
+    /// "...&amp;MI_00" (composite) or "...&amp;REV_0200". The registry also remembers unplugged devices,
+    /// so a stale instance can share a COM name with the live one: every distinct (port, serial) pair
+    /// is returned and the caller decides what a port with more than one serial means.
     /// </summary>
-    public IReadOnlyCollection<string> FindUsbSerialPorts(ushort vendorId, ushort productId)
+    public IReadOnlyCollection<UsbSerialPort> FindUsbSerialPorts(ushort vendorId, ushort productId)
     {
         string prefix = $"VID_{vendorId:X4}&PID_{productId:X4}";
-        var found = new List<string>();
+        var found = new List<UsbSerialPort>();
         try
         {
             using var usb = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\USB");
@@ -36,8 +38,11 @@ public sealed class WindowsPlatform : IPlatform
                 foreach (var instance in dev.GetSubKeyNames())
                 {
                     using var p = dev.OpenSubKey($@"{instance}\Device Parameters");
-                    if (p?.GetValue("PortName") is string name && !found.Contains(name, StringComparer.OrdinalIgnoreCase))
-                        found.Add(name);
+                    if (p?.GetValue("PortName") is not string name) continue;
+                    string serial = instance.Contains('&') ? "" : instance;
+                    if (!found.Any(f => string.Equals(f.Port, name, StringComparison.OrdinalIgnoreCase)
+                                     && string.Equals(f.Serial, serial, StringComparison.OrdinalIgnoreCase)))
+                        found.Add(new UsbSerialPort(name, serial));
                 }
             }
         }
@@ -168,8 +173,18 @@ public sealed class WindowsPlatform : IPlatform
 
     private sealed class WindowsFpsSource : IFpsSource
     {
+        private const int MaxRestarts = 3;
+
         private readonly PresentMonRunner _presentMon = new();
         private readonly FpsTracker _etw = new();
+        private readonly object _gate = new();
+        private Timer? _retry;
+        private int _restarts;
+        private DateTime _startedUtc;
+        private bool _disposed;
+        private bool _etwStarted;
+
+        public WindowsFpsSource() => _presentMon.Exited += OnPresentMonExited;
 
         public bool Active => _presentMon.Active || _etw.Active;
 
@@ -181,12 +196,72 @@ public sealed class WindowsPlatform : IPlatform
 
         public void Start()
         {
-            if (PresentMonRunner.IsAvailable) _presentMon.Start();
-            if (!_presentMon.Active) _etw.Start();
+            lock (_gate)
+            {
+                if (PresentMonRunner.IsAvailable) StartPresentMon();
+                if (!_presentMon.Active) StartEtw();
+            }
+        }
+
+        private void StartPresentMon()
+        {
+            _startedUtc = DateTime.UtcNow;
+            _presentMon.Start();
+        }
+
+        /// <summary>Starts the in-process ETW fallback once; after that PresentMon is not restarted again.</summary>
+        private void StartEtw()
+        {
+            if (_etwStarted) return;
+            _etwStarted = true;
+            _etw.Start();
+        }
+
+        /// <summary>PresentMon ended by itself: restart it with a growing delay, then fall back to ETW.</summary>
+        private void OnPresentMonExited()
+        {
+            lock (_gate)
+            {
+                if (_disposed || _etwStarted) return;
+                if (DateTime.UtcNow - _startedUtc > TimeSpan.FromMinutes(10)) _restarts = 0; // ran fine for a while
+                if (_restarts >= MaxRestarts)
+                {
+                    ServiceSettings.Log("PresentMon keeps exiting; FPS falls back to ETW tracking");
+                    _presentMon.Dispose(); // on the reader thread: Dispose skips the self-join; stops a still-running PresentMon and its publisher
+                    StartEtw();
+                    return;
+                }
+                _restarts++;
+                int delayMs = 5000 * _restarts;
+                ServiceSettings.Log($"PresentMon exited; restarting it in {delayMs / 1000} s (attempt {_restarts} of {MaxRestarts})");
+                _retry?.Dispose();
+                _retry = new Timer(_ => Restart(), null, delayMs, Timeout.Infinite);
+            }
+        }
+
+        private void Restart()
+        {
+            lock (_gate)
+            {
+                if (_disposed || _etwStarted) return;
+                _presentMon.Dispose();
+                StartPresentMon();
+                if (!_presentMon.Active)
+                {
+                    ServiceSettings.Log("PresentMon could not be restarted; FPS falls back to ETW tracking");
+                    StartEtw();
+                }
+            }
         }
 
         public void Dispose()
         {
+            lock (_gate)
+            {
+                _disposed = true;
+                _retry?.Dispose();
+                _retry = null;
+            }
             _presentMon.Dispose();
             _etw.Dispose();
         }

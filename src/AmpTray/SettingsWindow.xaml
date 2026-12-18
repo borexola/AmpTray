@@ -3,16 +3,25 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="AmpTray Settings"
         Width="640" Height="640"
+        MinWidth="560" MinHeight="460"
         WindowStyle="None"
         AllowsTransparency="False"
         Background="{DynamicResource PanelSolidBrush}"
-        ResizeMode="NoResize"
+        ResizeMode="CanResize"
         WindowStartupLocation="CenterScreen"
         UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display"
         FontFamily="Segoe UI Variable Text, Segoe UI"
         FontSize="13"
         Foreground="{DynamicResource TextPrimary}">
+
+    <!-- Resizable from every edge without the white strip a borderless resizable window shows. The glass edge is
+         one pixel, not zero: with zero WPF clips the window to a rectangle, and Windows 11 then drops its rounded
+         corners and shadow. The window paints over that pixel. -->
+    <WindowChrome.WindowChrome>
+        <WindowChrome x:Name="Chrome" CaptionHeight="0" ResizeBorderThickness="6" GlassFrameThickness="0,0,0,1"
+                      CornerRadius="0" UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
 
     <Window.Resources>
         <!-- Slim themed scrollbar (thumb only) -->
@@ -205,6 +214,8 @@
 
         <!-- Text field -->
         <Style x:Key="Field" TargetType="TextBox">
+            <!-- Subpixel text inside the box: see OnFieldLoaded. -->
+            <EventSetter Event="Loaded" Handler="OnFieldLoaded" />
             <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
             <Setter Property="CaretBrush" Value="{DynamicResource TextPrimary}" />
             <Setter Property="FontSize" Value="12" />
@@ -226,8 +237,11 @@
         </Style>
     </Window.Resources>
 
-    <Border CornerRadius="12" Background="{DynamicResource PanelSolidBrush}"
-            BorderBrush="{DynamicResource PanelBorderBrush}" BorderThickness="1">
+    <!-- ClearTypeHint: the glass edge above makes WindowChrome give the window a transparent backing, and WPF then draws
+         text in greyscale. Everything here is painted on this opaque frame (and the window's own opaque background),
+         so subpixel text is safe; the hint is repeated inside the scroll viewer, whose clipping can drop it. -->
+    <Border x:Name="WindowFrame" CornerRadius="12" Background="{DynamicResource PanelSolidBrush}"
+            BorderBrush="{DynamicResource PanelBorderBrush}" BorderThickness="1" RenderOptions.ClearTypeHint="Enabled">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="44" />
@@ -250,7 +264,7 @@
 
             <!-- Page -->
             <ScrollViewer x:Name="PageScroll" Grid.Row="1" Grid.Column="1" VerticalScrollBarVisibility="Auto" Margin="6,0,8,12">
-                <StackPanel x:Name="Page" Margin="12,4,16,8" />
+                <StackPanel x:Name="Page" Margin="12,4,16,8" RenderOptions.ClearTypeHint="Enabled" />
             </ScrollViewer>
         </Grid>
     </Border>

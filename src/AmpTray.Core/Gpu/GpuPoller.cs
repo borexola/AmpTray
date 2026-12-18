@@ -1,10 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 
 namespace AmpTray.Gpu;
 
 /// <summary>
-/// Polls the first NVIDIA GPU through NVML on a background thread. Read-only.
+/// Polls one NVIDIA GPU through NVML on a background thread: the chosen one, else the first. Read-only.
 /// If there is no NVIDIA driver, <see cref="Available"/> stays false and it quietly retries now and then.
 /// </summary>
 public sealed class GpuPoller : IDisposable
@@ -15,9 +16,11 @@ public sealed class GpuPoller : IDisposable
     private readonly Thread _thread;
     private volatile int _intervalMs;
     private volatile int _deviceIndex;
+    private volatile string _deviceId;
     private IntPtr _device;
     private bool _initialised;
-    private string _name = "", _driver = "";
+    private string _name = "", _driver = "", _uuid = "";
+    private volatile IReadOnlyList<GpuInfo> _gpus = Array.Empty<GpuInfo>();
     private double _slowdownC = 90, _shutdownC = 100;
     private double _coreMaxMhz, _memMaxMhz, _powerMaxW;
     private int _fanCount;
@@ -30,10 +33,14 @@ public sealed class GpuPoller : IDisposable
     /// <summary>Raised on the polling thread with a fresh sample, or null once when the GPU goes away.</summary>
     public event Action<GpuSnapshot?>? Sample;
 
-    public GpuPoller(int intervalMs, int deviceIndex = 0)
+    /// <summary>Every NVIDIA GPU NVML listed the last time the poller opened one; empty until then or without a driver.</summary>
+    public IReadOnlyList<GpuInfo> Gpus => _gpus;
+
+    public GpuPoller(int intervalMs, int deviceIndex = 0, string deviceId = "")
     {
         _intervalMs = intervalMs;
-        _deviceIndex = deviceIndex;
+        _deviceIndex = Math.Max(0, deviceIndex);
+        _deviceId = deviceId ?? "";
         _thread = new Thread(Run) { IsBackground = true, Name = "GPU poller" };
     }
 
@@ -46,7 +53,26 @@ public sealed class GpuPoller : IDisposable
     public int DeviceIndex
     {
         get => _deviceIndex;
-        set => _deviceIndex = Math.Max(0, value);
+        set
+        {
+            int v = Math.Max(0, value);
+            if (v == _deviceIndex) return;
+            _deviceIndex = v;
+            _wake.Set(); // read the other card now, not after the retry delay
+        }
+    }
+
+    /// <summary>The UUID of the GPU to read; "" reads the one at <see cref="DeviceIndex"/>.</summary>
+    public string DeviceId
+    {
+        get => _deviceId;
+        set
+        {
+            string v = value ?? "";
+            if (v == _deviceId) return;
+            _deviceId = v;
+            _wake.Set();
+        }
     }
 
     public void Start() => _thread.Start();
@@ -80,16 +106,23 @@ public sealed class GpuPoller : IDisposable
     {
         var ct = _cts.Token;
         int boundIndex = -1;
+        string? boundId = null;
         while (!ct.IsCancellationRequested)
         {
-            if (!Available || boundIndex != _deviceIndex)
+            int index = _deviceIndex;
+            string id = _deviceId;
+            if (!Available || boundIndex != index || boundId != id)
             {
-                if (!TryOpen(_deviceIndex))
+                if (!TryOpen(index, id))
                 {
+                    // Switched to a card that is not there: stop showing the one read before.
+                    if (Available) { try { Sample?.Invoke(null); } catch { } }
+                    Available = false;
                     Pause(RetryDelayMs);
                     continue;
                 }
-                boundIndex = _deviceIndex;
+                boundIndex = index;
+                boundId = id;
             }
 
             GpuSnapshot? s = null;
@@ -109,7 +142,7 @@ public sealed class GpuPoller : IDisposable
         }
     }
 
-    private bool TryOpen(int index)
+    private bool TryOpen(int index, string id)
     {
         try
         {
@@ -120,12 +153,27 @@ public sealed class GpuPoller : IDisposable
                 _initialised = true;
             }
             if (Nvml.GetCount(out uint count) != Nvml.Success || count == 0) { Unavailable = "No NVIDIA GPU"; return false; }
-            uint idx = (uint)Math.Min(index, (int)count - 1);
-            int rh = Nvml.GetHandleByIndex(idx, out _device);
+            var buf = new byte[96];
+            var gpus = new List<GpuInfo>();
+            for (uint i = 0; i < count; i++)
+            {
+                if (Nvml.GetHandleByIndex(i, out var h) != Nvml.Success) continue;
+                string name = Nvml.GetName(h, buf, (uint)buf.Length) == Nvml.Success ? Nvml.Ansi(buf) : "NVIDIA GPU";
+                string uuid = Nvml.GetUuid(h, buf, (uint)buf.Length) == Nvml.Success ? Nvml.Ansi(buf) : "";
+                gpus.Add(new GpuInfo((int)i, uuid, name));
+            }
+            _gpus = gpus;
+            var chosen = GpuInfo.Choose(gpus, id, index);
+            if (chosen == null) { Unavailable = gpus.Count == 0 ? "No NVIDIA GPU" : "The chosen GPU is not present"; return false; }
+            int rh = Nvml.GetHandleByIndex((uint)chosen.Index, out _device);
             if (rh != Nvml.Success) { Unavailable = Nvml.Error(rh); return false; }
 
-            var buf = new byte[96];
-            _name = Nvml.GetName(_device, buf, (uint)buf.Length) == Nvml.Success ? Nvml.Ansi(buf) : "NVIDIA GPU";
+            _name = chosen.Name;
+            _uuid = chosen.Uuid;
+            // What the last card could not report says nothing about this one.
+            _slowdownC = 90;
+            _shutdownC = 100;
+            _memTempSupported = _energySupported = _encSupported = _eventReasonsSupported = true;
             _driver = Nvml.GetDriverVersion(buf, (uint)buf.Length) == Nvml.Success ? Nvml.Ansi(buf) : "";
             if (Nvml.GetTemperatureThreshold(_device, Nvml.ThresholdSlowdown, out uint slow) == Nvml.Success && slow > 0) _slowdownC = slow;
             if (Nvml.GetTemperatureThreshold(_device, Nvml.ThresholdShutdown, out uint shut) == Nvml.Success && shut > 0) _shutdownC = shut;
@@ -219,6 +267,7 @@ public sealed class GpuPoller : IDisposable
         return new GpuSnapshot
         {
             Name = _name,
+            Uuid = _uuid,
             DriverVersion = _driver,
             TempC = temp,
             MemTempC = memTemp is > 0 and < 200 ? memTemp : null,

@@ -148,6 +148,22 @@ public sealed class EventLog
         try { Written?.Invoke(); } catch { }
     }
 
+    /// <summary>
+    /// Deletes a log file another process writes (the service log); its next line starts the file again.
+    /// False only when the file exists and could not be deleted (no permission, or locked).
+    /// </summary>
+    public static bool TryDelete(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return true;
+            File.Delete(path);
+            return !File.Exists(path);
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
     private static IReadOnlyDictionary<string, string>? ToData((string Key, object? Value)[] data, Exception? exception)
     {
         if (data.Length == 0 && exception == null) return null;

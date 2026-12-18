@@ -16,6 +16,8 @@ public sealed class DevicePoller : IDisposable
     private volatile int _intervalMs;
     private volatile bool _rescan;
     private volatile bool _clearFaults;
+    private volatile string _wanted;
+    private readonly Func<string, bool>? _isTaken;
 
     /// <summary>Drop the current port and look for the device again right away (resume from sleep, USB reset).</summary>
     public void Reconnect()
@@ -52,10 +54,31 @@ public sealed class DevicePoller : IDisposable
     /// <summary>Raised on the polling thread after a ClearFaults() request, with how it ended.</summary>
     public event Action<ClearFaultsResult>? ClearFaultsDone;
 
-    public DevicePoller(int intervalMs)
+    public DevicePoller(int intervalMs, string wantedSerial = "", Func<string, bool>? isTaken = null)
     {
         _intervalMs = intervalMs;
+        _wanted = wantedSerial ?? "";
+        _isTaken = isTaken;
         _thread = new Thread(Run) { IsBackground = true, Name = "WireView poller" };
+    }
+
+    private volatile string _serial = "";
+
+    /// <summary>USB serial of the meter connected now; "" when none (or it reports none). Safe to read from any thread.</summary>
+    public string Serial => _serial;
+
+    /// <summary>The meter to read by USB serial; "" = any meter another card has not claimed. A change looks again at once.</summary>
+    public string WantedSerial
+    {
+        get => _wanted;
+        set
+        {
+            string v = value ?? "";
+            if (v == _wanted) return;
+            _wanted = v;
+            _rescan = true;
+            _wake.Set();
+        }
     }
 
     public int IntervalMs
@@ -76,7 +99,7 @@ public sealed class DevicePoller : IDisposable
             while (!ct.IsCancellationRequested)
             {
                 _rescan = false;
-                if (!_reader.TryConnect())
+                if (!_reader.TryConnect(_wanted, _isTaken == null ? null : Taken))
                 {
                     if (_clearFaults)
                     {
@@ -87,10 +110,11 @@ public sealed class DevicePoller : IDisposable
                     Pause(RescanDelayMs);
                     continue;
                 }
+                _serial = _reader.Serial;
                 Raise(() => ConnectionChanged?.Invoke(_reader.PortName));
 
                 int failures = 0;
-                while (!ct.IsCancellationRequested && failures < FailuresBeforeRescan && !_rescan)
+                while (!ct.IsCancellationRequested && failures < FailuresBeforeRescan && !_rescan && Fits(_serial, _wanted, Taken))
                 {
                     if (_clearFaults)
                     {
@@ -116,6 +140,7 @@ public sealed class DevicePoller : IDisposable
                     }
                     Pause(_intervalMs);
                 }
+                _serial = "";
                 Raise(() => ConnectionChanged?.Invoke(null));
             }
         }
@@ -124,6 +149,22 @@ public sealed class DevicePoller : IDisposable
             // The thread owns the reader: disposing it here can never race a read in progress.
             _reader.Dispose();
         }
+    }
+
+    /// <summary>
+    /// Whether the connected meter is still the one this poller should read (the choice or the claims
+    /// may have changed): with <paramref name="wanted"/> set, the meter with that serial; without, any
+    /// meter that reports no serial or whose serial <paramref name="isTaken"/> does not claim.
+    /// </summary>
+    internal static bool Fits(string serial, string wanted, Func<string, bool>? isTaken) => wanted.Length > 0
+        ? string.Equals(serial, wanted, StringComparison.OrdinalIgnoreCase)
+        : serial.Length == 0 || isTaken == null || !isTaken(serial);
+
+    /// <summary>The caller's claim check, guarded: it runs on the polling thread, where a throw would end the process.</summary>
+    private bool Taken(string s)
+    {
+        try { return _isTaken != null && _isTaken(s); }
+        catch { return false; }
     }
 
     private static void Raise(Action a)

@@ -123,7 +123,7 @@
                  Text="AmpTray is an unofficial desktop widget for the Thermal Grizzly WireView Pro II, read-only unless you explicitly allow it to clear device faults. It installs to Program Files and adds a Start Menu entry." />
 
         <Control Id="ServiceCheck" Type="CheckBox" Property="INSTALLSERVICE" CheckBoxValue="1" X="25" Y="212" Width="330" Height="17"
-                 Text="Also keep monitoring before anyone signs in (background service)" />
+                 Text="Also run the background service (FPS counter, monitoring before sign-in)" />
         <Control Id="Languages" Type="RadioButtonGroup" Property="APPLANGUAGE" X="40" Y="100" Width="300" Height="108">
           <RadioButtonGroup Property="APPLANGUAGE">
             <RadioButton Value="auto" X="0" Y="0" Width="280" Height="16" Text="Follow the Windows display language" />

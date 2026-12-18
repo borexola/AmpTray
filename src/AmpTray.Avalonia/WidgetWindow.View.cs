@@ -619,7 +619,10 @@ public partial class WidgetWindow
     {
         _hover = on;
         HeaderButtons.IsVisible = on;
-        ApplyAlpha(on && _opaqueOnHover ? 1 : RestOpacity);
+        // The other widgets first: the panel colour is shared, and this one's answer is the one the pointer just gave.
+        foreach (var w in OpenWidgets)
+            if (!ReferenceEquals(w, this)) w.RefreshAlpha();
+        ApplyAlpha((on || OtherHovered) && _opaqueOnHover ? 1 : RestOpacity);
         UpdateDim();
     }
 }

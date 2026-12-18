@@ -48,7 +48,7 @@
                         <!-- Cut off where the buttons begin when there is no room for both (a narrow column) -->
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" ClipToBounds="True">
                             <Ellipse Name="StatusDot" Width="8" Height="8" Margin="0,1,8,0" Fill="{DynamicResource IdleBrush}" />
-                            <TextBlock Text="WIREVIEW PRO II" FontSize="11" FontWeight="SemiBold"
+                            <TextBlock Name="MeterTitle" Text="WIREVIEW PRO II" FontSize="11" FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" />
                             <Border Name="RecBadge" IsVisible="False" Margin="8,0,0,0" Padding="5,0,5,1"
                                     CornerRadius="4" VerticalAlignment="Center" Background="{DynamicResource CritBrush}">
@@ -136,7 +136,7 @@
                     </StackPanel>
 
                     <!-- Temperatures -->
-                    <StackPanel Name="TempsSection">
+                    <StackPanel Name="TempsSection" Background="Transparent">
                         <Border Classes="Divider" />
                         <TextBlock Name="TempsLabel" Classes="SectionLabel" />
                         <UniformGrid Name="TempGrid" Columns="4" Rows="1" />

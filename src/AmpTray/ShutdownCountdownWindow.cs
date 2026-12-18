@@ -15,6 +15,9 @@ public sealed class ShutdownCountdownWindow : Window
     private DateTime _lastTick = DateTime.Now;
     private bool _done;
 
+    /// <summary>Whole seconds left, as the window shows them.</summary>
+    public int SecondsLeft => (int)Math.Max(0, Math.Ceiling(_remaining));
+
     public event Action? Elapsed;
     public event Action? Cancelled;
 

@@ -39,7 +39,7 @@ internal static class Nvml
     public const int ThresholdShutdown = 0, ThresholdSlowdown = 1;
     public const int ClockGraphics = 0, ClockSm = 1, ClockMem = 2;
     public const int PcieTx = 0, PcieRx = 1;
-    public const uint FieldMemoryTemp = 180; // NVML_FI_DEV_MEMORY_TEMP
+    public const uint FieldMemoryTemp = 82; // NVML_FI_DEV_MEMORY_TEMP (nvml.h)
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Utilization { public uint Gpu, Memory; }
@@ -67,6 +67,7 @@ internal static class Nvml
     [DllImport(Lib, EntryPoint = "nvmlDeviceGetCount_v2")] public static extern int GetCount(out uint count);
     [DllImport(Lib, EntryPoint = "nvmlDeviceGetHandleByIndex_v2")] public static extern int GetHandleByIndex(uint index, out IntPtr device);
     [DllImport(Lib, EntryPoint = "nvmlDeviceGetName")] public static extern int GetName(IntPtr device, byte[] buffer, uint length);
+    [DllImport(Lib, EntryPoint = "nvmlDeviceGetUUID")] public static extern int GetUuid(IntPtr device, byte[] buffer, uint length);
 
     [DllImport(Lib, EntryPoint = "nvmlDeviceGetTemperature")] public static extern int GetTemperature(IntPtr device, int sensor, out uint celsius);
     [DllImport(Lib, EntryPoint = "nvmlDeviceGetTemperatureThreshold")] public static extern int GetTemperatureThreshold(IntPtr device, int threshold, out uint celsius);

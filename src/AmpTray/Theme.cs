@@ -54,6 +54,33 @@ public static class Theme
         Set(res, "GraphBrush", Parse(t.Graph, Colors.DeepSkyBlue));
     }
 
+    /// <summary>
+    /// The panel alpha of one widget only (a card besides card 1): the four brushes that follow the alpha go into that
+    /// window's own resources, over the application's, so each card's widget has its own opacity. Same derivation as <see cref="Apply"/>.
+    /// </summary>
+    public static void SetPanelAlpha(WidgetWindow window, double alpha)
+    {
+        alpha = Math.Clamp(alpha, 0, 1);
+        var t = _applied ?? new ThemeColors();
+        var bg = Parse(t.Background, Colors.Black);
+        var fg = Parse(t.Text, Colors.White);
+        double thin = 1 - Math.Clamp(alpha / 0.85, 0, 1);
+        var res = window.Resources;
+        Set(res, "PanelFadeBrush", WithAlpha(bg, (byte)Math.Round(alpha * 255)));
+        Set(res, "TrackBrush", WithAlpha(fg, (byte)(0x1F + 0x30 * thin)));
+        Set(res, "TextSecondary", Lerp(bg, fg, 0.62 + 0.33 * thin));
+        Set(res, "TextMuted", Lerp(bg, fg, 0.38 + 0.47 * thin));
+    }
+
+    /// <summary>
+    /// A theme brush for something drawn on a widget: another card's widget keeps the shades that follow its own opacity
+    /// in its window; card 1's (and everything else's) are the application's.
+    /// </summary>
+    public static Brush BrushOf(DependencyObject from, string key) =>
+        Window.GetWindow(from) is WidgetWindow { OwnColours: true } w && w.Resources[key] is Brush own
+            ? own
+            : (Brush)Application.Current.Resources[key];
+
     /// <summary>Re-tints the panel background with a new alpha; the current theme colour is kept.</summary>
     public static void SetPanelAlpha(double alpha)
     {

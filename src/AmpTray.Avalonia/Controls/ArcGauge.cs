@@ -42,7 +42,7 @@ public sealed class ArcGauge : Control
         double r = size / 2 - thickness / 2;
         var c = new Point(w / 2, h / 2);
 
-        var track = new Pen(AppTheme.BrushOf("TrackBrush"), thickness, lineCap: PenLineCap.Round);
+        var track = new Pen(AppTheme.BrushOf(this, "TrackBrush"), thickness, lineCap: PenLineCap.Round);
         var fill = new Pen(AppTheme.BrushOf(BrushKey), thickness, lineCap: PenLineCap.Round);
 
         dc.DrawGeometry(null, track, Arc(c, r, 135, 270));

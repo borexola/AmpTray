@@ -156,6 +156,24 @@ public class AlertMonitorTests
     }
 
     [Fact]
+    public void Resetting_the_gpu_alerts_restarts_their_timing_and_keeps_the_device_ones()
+    {
+        var m = new AlertMonitor();
+        var gpuRule = new AlertRule { Id = "g", Reading = AlertReading.GpuTemp, Value = 85, Seconds = 30 };
+        var ts1Rule = Ts1Above(seconds: 30);
+        var rules = new[] { gpuRule, ts1Rule };
+        var hot = new GpuSnapshot { TempC = 90 };
+        IReadOnlyList<ActiveAlert> At(double seconds) => m.Evaluate(Snap.Make(ts1: 80), hot, T0.AddSeconds(seconds), rules, true, true);
+        for (int t = 0; t <= 25; t += 5) Assert.Empty(At(t));
+
+        // The main card now shows another GPU: what was timed belonged to the last one.
+        m.ResetGpu();
+        Assert.Equal(new[] { "a" }, At(30).Select(a => a.Id));   // TS1 kept its timing
+        for (int t = 35; t < 60; t += 5) Assert.Equal(new[] { "a" }, At(t).Select(a => a.Id));
+        Assert.Equal(new[] { "g", "a" }, At(60).Select(a => a.Id)); // the GPU alert timed from the reset
+    }
+
+    [Fact]
     public void An_edited_switched_off_or_removed_rule_starts_over()
     {
         var m = new AlertMonitor();
