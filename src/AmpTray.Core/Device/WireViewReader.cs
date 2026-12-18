@@ -75,28 +75,55 @@ public sealed class WireViewReader : IDisposable
 
     public string? PortName { get; private set; }
 
+    /// <summary>USB serial number of the connected meter; "" when it reports none or none is connected.</summary>
+    public string Serial { get; private set; } = "";
+
     /// <summary>Set when the shared mutex could not be created or opened; polling then runs without it.</summary>
     public string? MutexProblem { get; private set; }
 
+    /// <summary>
+    /// The ports to try, in order. With <paramref name="wanted"/> set, only the meter with that serial.
+    /// Without, any meter whose serial <paramref name="isTaken"/> does not claim for another card
+    /// (a meter that reports no serial is never claimed).
+    /// </summary>
+    public static IReadOnlyList<UsbSerialPort> Pick(IEnumerable<UsbSerialPort> ports, string? wanted, Func<string, bool>? isTaken)
+    {
+        return ports
+            .Where(p => !string.IsNullOrEmpty(wanted)
+                ? string.Equals(p.Serial, wanted, StringComparison.OrdinalIgnoreCase)
+                : p.Serial.Length == 0 || isTaken == null || !isTaken(p.Serial))
+            .OrderBy(p => p.Port, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Devices plugged in now that carry the meter's USB ID, for choosing one in Settings. That is ST's
+    /// generic virtual COM port ID, which other boards share, so these are not identified meters.
+    /// Nothing is sent to them.
+    /// </summary>
+    public static IReadOnlyList<UsbSerialPort> Present() => new WireViewReader().FindCandidatePorts();
+
     /// <summary>Finds and identifies the device. Returns false if none is attached.</summary>
-    public bool TryConnect()
+    public bool TryConnect(string? wanted = null, Func<string, bool>? isTaken = null)
     {
         PortName = null;
-        foreach (var port in FindCandidatePorts())
+        Serial = "";
+        foreach (var c in Pick(FindCandidatePorts(), wanted, isTaken))
         {
             lock (_rejected)
             {
-                if (_rejected.TryGetValue(port, out var until) && DateTime.UtcNow < until) continue;
+                if (_rejected.TryGetValue(c.Port, out var until) && DateTime.UtcNow < until) continue;
             }
             try
             {
-                if (Identify(port))
+                if (Identify(c.Port))
                 {
-                    PortName = port;
+                    PortName = c.Port;
+                    Serial = c.Serial;
                     ForgetRejections();
                     return true;
                 }
-                lock (_rejected) _rejected[port] = DateTime.UtcNow + RejectFor;
+                lock (_rejected) _rejected[c.Port] = DateTime.UtcNow + RejectFor;
             }
             catch
             {
@@ -403,7 +430,7 @@ public sealed class WireViewReader : IDisposable
     }
 
     /// <summary>Serial ports belonging to the STM32 virtual COM port VID/PID, present right now.</summary>
-    private IEnumerable<string> FindCandidatePorts()
+    private IReadOnlyList<UsbSerialPort> FindCandidatePorts()
     {
         var present = SerialPort.GetPortNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
         string key = string.Join("|", present);
@@ -413,11 +440,23 @@ public sealed class WireViewReader : IDisposable
             ForgetRejections(); // something was plugged or unplugged: re-check everything
         }
         var presentSet = new HashSet<string>(present, StringComparer.OrdinalIgnoreCase);
+        return Merge(PlatformServices.Current.FindUsbSerialPorts(UsbVendorId, UsbProductId), presentSet);
+    }
 
-        return PlatformServices.Current.FindUsbSerialPorts(UsbVendorId, UsbProductId)
-            .Where(presentSet.Contains)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+    /// <summary>
+    /// One entry per port that is present, in port order. A port listed with more than one distinct
+    /// serial (Windows remembers unplugged devices, so a stale entry can share the live one's COM name)
+    /// gets Serial "": it can then only be read as "any meter", never as a chosen card's meter.
+    /// </summary>
+    internal static IReadOnlyList<UsbSerialPort> Merge(IEnumerable<UsbSerialPort> ports, ISet<string> present)
+    {
+        return ports
+            .Where(p => present.Contains(p.Port))
+            .GroupBy(p => p.Port, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.Select(p => p.Serial).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1
+                ? new UsbSerialPort(g.First().Port, "")
+                : g.First())
+            .OrderBy(p => p.Port, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
 

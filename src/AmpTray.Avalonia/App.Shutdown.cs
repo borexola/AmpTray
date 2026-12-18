@@ -13,10 +13,10 @@ namespace AmpTray.Avalonia;
 public partial class App
 {
     private readonly ShutdownMonitor _shutdown = new();
-    private readonly HashSet<ShutdownRule> _notifiedPending = new();
+    private readonly HashSet<(ShutdownRule Rule, string Card)> _notifiedPending = new();
     private IReadOnlyList<PendingRule> _pending = Array.Empty<PendingRule>();
     private ShutdownCountdownWindow? _countdown;
-    private ShutdownRule? _countdownRule;
+    private (ShutdownRule Rule, string Card)? _countdownRule;
     private bool _shutdownIssued, _deferredToService;
     private DateTime _shutdownRetryNotBefore = DateTime.MinValue;
     private WakeDetector? _wake;
@@ -26,18 +26,26 @@ public partial class App
 
     private void InitShutdown() { }
 
+    /// <summary>The armed badge's tooltip: the rules that are on.</summary>
+    private string ArmedRules()
+    {
+        var rules = ShutdownMonitor.ActiveRuleDescriptions(_settings.Shutdown).ToList();
+        return rules.Count == 0 ? Loc.T("(no rules enabled)") : string.Join("\n", rules);
+    }
+
     private void ApplyShutdownSettings()
     {
         var s = _settings;
         _shutdown.MaxGap = TimeSpan.FromSeconds(Math.Max(10, s.PollMs * 4 / 1000.0));
         _customAlerts.MaxGap = _shutdown.MaxGap;
-        var rules = ShutdownMonitor.ActiveRuleDescriptions(s.Shutdown).ToList();
-        _window?.SetShutdownArmed(s.Shutdown.Enabled, rules.Count == 0 ? Loc.T("(no rules enabled)") : string.Join("\n", rules));
+        string armed = ArmedRules();
+        foreach (var win in AllWidgets) win.SetShutdownArmed(s.Shutdown.Enabled, armed);
         if (!s.Shutdown.Enabled)
         {
             _shutdown.Reset();
+            foreach (var w in _extras) w.Rules.Reset();
             _pending = Array.Empty<PendingRule>();
-            _window?.ShowShutdownPending(null, 0);
+            foreach (var win in AllWidgets) win.ShowShutdownPending(null, 0);
             _countdown?.Abort();
             _countdown = null;
         }
@@ -53,6 +61,7 @@ public partial class App
             ResetShutdownTimers(reason);
             _poller?.Reconnect();
             _gpu?.Reconnect();
+            foreach (var w in _extras) w.Reconnect();
         };
     }
 
@@ -60,9 +69,10 @@ public partial class App
     {
         _shutdown.Reset();
         _customAlerts.Reset(); // time spent asleep counts for an alert no more than for a shutdown
+        foreach (var w in _extras) { w.Rules.Reset(); w.Alerts.Reset(); }
         _pending = Array.Empty<PendingRule>();
         _notifiedPending.Clear();
-        _window?.ShowShutdownPending(null, 0);
+        foreach (var win in AllWidgets) win.ShowShutdownPending(null, 0);
         if (_countdown != null)
         {
             PcShutdown.Log(_settings.LogFolder, "Countdown aborted: " + reason);
@@ -72,34 +82,49 @@ public partial class App
         RefreshMenu();
     }
 
-    private void EvaluateShutdown(bool deviceFresh, bool gpuFresh)
+    /// <param name="extra">The other card whose reading this is, if any; only that card counts its reading as fresh.</param>
+    private void EvaluateShutdown(bool deviceFresh, bool gpuFresh, CardWatch? extra = null, bool extraDeviceFresh = false, bool extraGpuFresh = false)
     {
         var cfg = _settings.Shutdown;
         var now = DateTime.Now;
         // A GPU reading older than a few polls is stale (driver hiccup); don't let it keep a rule alive.
         var gpu = _lastGpu != null && (now - _lastGpu.Timestamp).TotalSeconds < 10 ? _lastGpu : null;
         var result = _shutdown.Evaluate(_last, gpu, now, cfg, deviceFresh, gpuFresh);
+        if (_extras.Count > 0)
+        {
+            result = CardWatch.Tag(result, MainLabel, "");
+            var all = new List<PendingRule>(result.Pending);
+            var triggered = result.Triggered;
+            foreach (var w in _extras)
+            {
+                // Every card's timers run on each call so their gap and grace checks happen; only the card that read counts it as fresh.
+                var r = w.EvaluateRules(now, cfg, w == extra && extraDeviceFresh, w == extra && extraGpuFresh);
+                all.AddRange(r.Pending);
+                triggered ??= r.Triggered;
+            }
+            result = new ShutdownEvaluation(all, triggered);
+        }
         _pending = result.Pending;
 
         var next = _pending.OrderBy(p => p.Remaining).FirstOrDefault();
-        _window?.ShowShutdownPending(next, Math.Max(0, _pending.Count - 1));
+        foreach (var win in AllWidgets) win.ShowShutdownPending(next, Math.Max(0, _pending.Count - 1));
 
         // Tell the user once when a rule starts counting down (matters when the widget is hidden).
         foreach (var p in _pending)
         {
-            if (!_notifiedPending.Contains(p.Rule))
+            if (!_notifiedPending.Contains((p.Rule, p.Card)))
                 AppLog.Warn("shutdown", "pending", "Shutdown rule counting down: " + p.Condition, ("rule", p.Rule), ("remaining", p.Remaining.ToString(@"m\:ss")));
-            if (_notifiedPending.Add(p.Rule))
+            if (_notifiedPending.Add((p.Rule, p.Card)))
                 Notifier.Send(Loc.T("Auto shutdown pending"),
                     p.Condition + ". " + Loc.F("The PC shuts down in {0} unless it clears.", ShutdownMonitor.Minutes(p.Remaining.TotalMinutes)) + " " +
                     Loc.T("Cancel from the widget or tray menu."), Notifier.Urgency.Critical);
         }
-        foreach (var r in _notifiedPending.Where(r => _pending.All(p => p.Rule != r)).ToList())
-            AppLog.Info("shutdown", "cleared", "Shutdown rule no longer counting down", ("rule", r));
-        _notifiedPending.RemoveWhere(r => _pending.All(p => p.Rule != r));
+        foreach (var r in _notifiedPending.Where(r => _pending.All(p => (p.Rule, p.Card) != r)).ToList())
+            AppLog.Info("shutdown", "cleared", "Shutdown rule no longer counting down", ("rule", r.Rule));
+        _notifiedPending.RemoveWhere(r => _pending.All(p => (p.Rule, p.Card) != r));
 
         // Condition cleared during the on-screen countdown: stand down.
-        if (_countdown != null && _countdownRule is ShutdownRule cr && _pending.All(p => p.Rule != cr))
+        if (_countdown != null && _countdownRule is { } cr && _pending.All(p => (p.Rule, p.Card) != cr))
         {
             PcShutdown.Log(_settings.LogFolder, "Countdown aborted: condition cleared");
             AppLog.Info("shutdown", "countdown-aborted", "Countdown aborted: condition cleared");
@@ -147,13 +172,13 @@ public partial class App
 
         PcShutdown.Log(folder, "Countdown started: " + reason);
         AppLog.Warn("shutdown", "countdown", "Shutdown countdown started: " + reason, ("seconds", cfg.CountdownSeconds));
-        _countdownRule = p.Rule;
+        _countdownRule = (p.Rule, p.Card);
         _countdown = new ShutdownCountdownWindow(reason, cfg.CountdownSeconds, test: false);
         _countdown.Elapsed += () => { _countdown = null; Execute(reason); };
         _countdown.Cancelled += () =>
         {
             _countdown = null;
-            _shutdown.Suppress(new[] { p.Rule });
+            SuppressRule(p);
             StandDownService(); // in case the service started meanwhile and is timing the same rule
             PcShutdown.Log(folder, "Cancelled by user: " + reason);
             AppLog.Info("shutdown", "cancelled", "Shutdown cancelled by user: " + reason);
@@ -170,6 +195,13 @@ public partial class App
         }
     }
 
+    /// <summary>Stops one rule on the card it is on until its condition clears.</summary>
+    private void SuppressRule(PendingRule p)
+    {
+        if (p.Card.Length == 0) _shutdown.Suppress(new[] { p.Rule });
+        else _extras.FirstOrDefault(w => w.Card.Id == p.Card)?.Rules.Suppress(new[] { p.Rule });
+    }
+
     /// <summary>The OS refused: warn, and try again in a minute if the rule still holds.</summary>
     private void OnShutdownFailed(string message)
     {
@@ -183,8 +215,10 @@ public partial class App
     {
         bool hadSomething = _pending.Count > 0 || _countdown != null || _deferredToService;
         // Every rule that is timing here, including one in a brief dip that is not shown as pending.
-        var rules = _shutdown.SuppressActive().Union(_pending.Select(p => p.Rule)).ToList();
+        var rules = _shutdown.SuppressActive().Union(_pending.Where(p => p.Card.Length == 0).Select(p => p.Rule)).ToList();
         _shutdown.Suppress(rules);
+        foreach (var w in _extras)
+            w.Rules.Suppress(w.Rules.SuppressActive().Union(_pending.Where(p => p.Card == w.Card.Id).Select(p => p.Rule)).ToList());
         if (hadSomething)
         {
             PcShutdown.Log(_settings.LogFolder, "Pending shutdown cancelled by user: " + string.Join("; ", _pending.Select(p => p.Condition)));
@@ -193,7 +227,7 @@ public partial class App
         _pending = Array.Empty<PendingRule>();
         _notifiedPending.Clear();
         _deferredToService = false;
-        _window?.ShowShutdownPending(null, 0);
+        foreach (var win in AllWidgets) win.ShowShutdownPending(null, 0);
         _countdown?.Close(); // raises Cancelled, which suppresses the triggering rule too
         if (hadSomething || SystemdService.IsInstalled()) StandDownService();
         RefreshMenu();

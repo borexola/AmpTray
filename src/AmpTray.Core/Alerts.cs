@@ -169,6 +169,8 @@ public sealed class AlertMonitor
         public DateTime LastTrue, LastFresh;
         public int Count;
         public bool Raised;
+        /// <summary>Its reading is a GPU reading (see <see cref="ResetGpu"/>).</summary>
+        public bool Gpu;
         public string Detail = "";
     }
 
@@ -190,6 +192,7 @@ public sealed class AlertMonitor
             if (!rule.Enabled || reading == null) continue;
             seen.Add(rule.Id);
             if (!_states.TryGetValue(rule.Id, out var st)) _states[rule.Id] = st = new State();
+            st.Gpu = reading.Gpu;
 
             // An edited rule starts over: what was timed belonged to another limit.
             string signature = string.Create(CultureInfo.InvariantCulture, $"{rule.Reading}|{rule.Below}|{rule.Value}|{rule.Seconds}");
@@ -233,6 +236,12 @@ public sealed class AlertMonitor
 
     /// <summary>Forget everything (resumed from sleep, clock changed).</summary>
     public void Reset() => _states.Clear();
+
+    /// <summary>Forget the alerts on GPU readings (the card now shows another GPU); those on the meter's readings keep timing.</summary>
+    public void ResetGpu()
+    {
+        foreach (var id in _states.Where(kv => kv.Value.Gpu).Select(kv => kv.Key).ToList()) _states.Remove(id);
+    }
 
     /// <summary>
     /// Which of the four temperature cells (IN, OUT, TS1, TS2) a raised alert is about, so the widget

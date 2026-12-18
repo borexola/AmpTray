@@ -35,7 +35,7 @@ public sealed class ArcGauge : FrameworkElement
         double r = size / 2 - thickness / 2;
         var c = new Point(ActualWidth / 2, ActualHeight / 2);
 
-        var track = new Pen((Brush)Application.Current.Resources["TrackBrush"], thickness) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+        var track = new Pen(Theme.BrushOf(this, "TrackBrush"), thickness) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
         var fill = new Pen((Brush)Application.Current.Resources[BrushKey], thickness) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
 
         dc.DrawGeometry(null, track, Arc(c, r, 135, 270));

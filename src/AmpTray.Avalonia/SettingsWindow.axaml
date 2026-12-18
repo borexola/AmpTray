@@ -3,15 +3,16 @@
         x:Class="AmpTray.Avalonia.SettingsWindow"
         Title="AmpTray Settings"
         Width="640" Height="640"
+        MinWidth="560" MinHeight="460"
         SystemDecorations="None"
         TransparencyLevelHint="Transparent"
         Background="Transparent"
-        CanResize="False"
+        CanResize="True"
         WindowStartupLocation="CenterScreen"
         FontFamily="{StaticResource DisplayFont}"
         FontSize="13"
         Foreground="{DynamicResource TextPrimary}">
-    <Border CornerRadius="12" Background="{DynamicResource PanelSolidBrush}"
+    <Border Name="WindowFrame" CornerRadius="12" Background="{DynamicResource PanelSolidBrush}"
             BorderBrush="{DynamicResource PanelBorderBrush}" BorderThickness="1">
         <Grid RowDefinitions="44,*" ColumnDefinitions="160,*">
             <!-- Title bar -->

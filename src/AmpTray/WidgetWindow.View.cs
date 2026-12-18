@@ -628,7 +628,10 @@ public partial class WidgetWindow
         _hover = on;
         HeaderButtons.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         HeaderButtons.Opacity = on ? 1 : 0;
-        ApplyAlpha(on && _opaqueOnHover ? 1 : RestOpacity);
+        // The other widgets first: the panel colour is shared, and this one's answer is the one the mouse just gave.
+        foreach (var w in OpenWidgets)
+            if (!ReferenceEquals(w, this)) w.RefreshAlpha();
+        ApplyAlpha((on || OtherHovered) && _opaqueOnHover ? 1 : RestOpacity);
         UpdateDim();
     }
 }

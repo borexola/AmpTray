@@ -19,12 +19,14 @@ public sealed class WindowsPlatform : IPlatform
 
     /// <summary>
     /// COM port names recorded under the USB enumerator for this VID/PID, including variants such as
-    /// "...&amp;MI_00" (composite) or "...&amp;REV_0200". The registry also remembers unplugged devices.
+    /// "...&amp;MI_00" (composite) or "...&amp;REV_0200". The registry also remembers unplugged devices,
+    /// so a stale instance can share a COM name with the live one: every distinct (port, serial) pair
+    /// is returned and the caller decides what a port with more than one serial means.
     /// </summary>
-    public IReadOnlyCollection<string> FindUsbSerialPorts(ushort vendorId, ushort productId)
+    public IReadOnlyCollection<UsbSerialPort> FindUsbSerialPorts(ushort vendorId, ushort productId)
     {
         string prefix = $"VID_{vendorId:X4}&PID_{productId:X4}";
-        var found = new List<string>();
+        var found = new List<UsbSerialPort>();
         try
         {
             using var usb = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\USB");
@@ -36,8 +38,11 @@ public sealed class WindowsPlatform : IPlatform
                 foreach (var instance in dev.GetSubKeyNames())
                 {
                     using var p = dev.OpenSubKey($@"{instance}\Device Parameters");
-                    if (p?.GetValue("PortName") is string name && !found.Contains(name, StringComparer.OrdinalIgnoreCase))
-                        found.Add(name);
+                    if (p?.GetValue("PortName") is not string name) continue;
+                    string serial = instance.Contains('&') ? "" : instance;
+                    if (!found.Any(f => string.Equals(f.Port, name, StringComparison.OrdinalIgnoreCase)
+                                     && string.Equals(f.Serial, serial, StringComparison.OrdinalIgnoreCase)))
+                        found.Add(new UsbSerialPort(name, serial));
                 }
             }
         }

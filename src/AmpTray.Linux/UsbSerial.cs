@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using AmpTray.Platform;
 
 namespace AmpTray.Linux;
 
@@ -13,9 +14,9 @@ internal static class UsbSerial
     /// "device" link inside points at the USB interface, whose parent (the USB device) carries
     /// idVendor and idProduct. The result uses the names SerialPort.GetPortNames() reports (/dev/ttyACM0).
     /// </summary>
-    internal static IReadOnlyCollection<string> Find(string sysClassTty, string devDir, ushort vendorId, ushort productId)
+    internal static IReadOnlyCollection<UsbSerialPort> Find(string sysClassTty, string devDir, ushort vendorId, ushort productId)
     {
-        var found = new List<string>();
+        var found = new List<UsbSerialPort>();
         IEnumerable<string> entries;
         try { entries = Directory.EnumerateFileSystemEntries(sysClassTty); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return found; }
@@ -34,7 +35,7 @@ internal static class UsbSerial
                 {
                     string v = Path.Combine(dir, "idVendor"), p = Path.Combine(dir, "idProduct");
                     if (!File.Exists(v) || !File.Exists(p)) continue;
-                    if (ReadHex(v) == vendorId && ReadHex(p) == productId) found.Add(Path.Combine(devDir, name));
+                    if (ReadHex(v) == vendorId && ReadHex(p) == productId) found.Add(new UsbSerialPort(Path.Combine(devDir, name), ReadSerial(dir)));
                     break;
                 }
             }
@@ -44,6 +45,14 @@ internal static class UsbSerial
             }
         }
         return found;
+    }
+
+    /// <summary>The USB device's iSerial from its "serial" file next to idVendor; "" when it has none.</summary>
+    private static string ReadSerial(string usbDeviceDir)
+    {
+        string file = Path.Combine(usbDeviceDir, "serial");
+        try { return File.Exists(file) ? File.ReadAllText(file).Trim() : ""; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return ""; }
     }
 
     private static string? RealPath(string path)

@@ -18,7 +18,7 @@ public sealed class LinuxPlatform : IPlatform
     private readonly object _gate = new();
     private Timer? _pending; // a delayed shutdown counted down here, see StartShutdown
 
-    public IReadOnlyCollection<string> FindUsbSerialPorts(ushort vendorId, ushort productId) =>
+    public IReadOnlyCollection<UsbSerialPort> FindUsbSerialPorts(ushort vendorId, ushort productId) =>
         UsbSerial.Find("/sys/class/tty", "/dev", vendorId, productId);
 
     /// <summary>

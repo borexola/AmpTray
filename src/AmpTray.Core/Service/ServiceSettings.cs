@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -14,6 +15,9 @@ public sealed class ServiceSettings
 {
     public int PollMs { get; set; } = 1000;
     public int GpuIndex { get; set; }
+    public string GpuId { get; set; } = "";
+    public string WireViewSerial { get; set; } = "";
+    public List<CardSettings> ExtraCards { get; set; } = new();
     public bool LogEnabled { get; set; }
     public int LogIntervalSeconds { get; set; }
     public string LogFolder { get; set; } = Path.Combine(Folder, "Logs");
@@ -60,6 +64,9 @@ public sealed class ServiceSettings
     {
         PollMs = s.PollMs,
         GpuIndex = s.GpuIndex,
+        GpuId = s.GpuId,
+        WireViewSerial = s.WireViewSerial,
+        ExtraCards = s.ExtraCards.Select(c => c.CloneForService()).ToList(),
         LogEnabled = s.LogEnabled,
         LogIntervalSeconds = s.LogIntervalSeconds,
         LogFolder = s.LogFolder,
@@ -74,6 +81,9 @@ public sealed class ServiceSettings
             {
                 var s = JsonSerializer.Deserialize<ServiceSettings>(File.ReadAllText(FilePath)) ?? new ServiceSettings();
                 s.Shutdown ??= new ShutdownSettings();
+                s.GpuId = s.GpuId?.Trim() ?? "";
+                s.WireViewSerial = s.WireViewSerial?.Trim() ?? "";
+                s.ExtraCards = CardSettings.Normalize(s.ExtraCards, s.WireViewSerial);
                 s.PollMs = Math.Clamp(s.PollMs, 250, 5000);
                 if (string.IsNullOrWhiteSpace(s.LogFolder)) s.LogFolder = Path.Combine(Folder, "Logs");
                 return s;

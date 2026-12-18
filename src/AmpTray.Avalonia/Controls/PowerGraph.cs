@@ -48,7 +48,7 @@ public sealed class PowerGraph : Control
         var lineColor = AppTheme.ColorOf("GraphBrush", Colors.DeepSkyBlue);
         var line = new ImmutableSolidColorBrush(lineColor);
         var grid = AppTheme.BrushOf("DividerBrush");
-        var muted = AppTheme.BrushOf("TextMuted");
+        var muted = AppTheme.BrushOf(this, "TextMuted");
 
         DateTime now = DateTime.Now;
         DateTime from = now.AddSeconds(-WindowSeconds);
@@ -158,7 +158,7 @@ public sealed class PowerGraph : Control
         dc.DrawLine(cursorPen, new Point(cx, 0), new Point(cx, ph));
 
         var text = AppTheme.BrushOf("TextPrimary");
-        var muted = AppTheme.BrushOf("TextMuted");
+        var muted = AppTheme.BrushOf(this, "TextMuted");
         var lines = new List<FormattedText>();
         if (cable is { } c)
         {

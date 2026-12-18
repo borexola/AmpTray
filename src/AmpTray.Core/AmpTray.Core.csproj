@@ -18,6 +18,8 @@
     <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
     <DebugType>none</DebugType>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- Overlay/WindowsRtssMemory.cs: the one atomic bit operation on RivaTuner's shared memory needs a pointer. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <!-- The version comes from the app build (build.ps1 / CI pass -p:Version); UpdateChecker reads the entry exe. -->

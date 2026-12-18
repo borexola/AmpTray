@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -20,8 +21,14 @@ public sealed class BackgroundMonitor : IDisposable
     private readonly DataLogger _logger = new();
     private readonly IFpsSource _fps = PlatformServices.Current.CreateFpsSource();
     private readonly Timer _reload;
+    private readonly List<CardWatch> _extras = new();
 
-    private ServiceSettings _cfg = ServiceSettings.Load();
+    private volatile ServiceSettings _cfg;
+    /// <summary>Whether another card claims a meter; rebuilt wherever <see cref="_cfg"/> is set, read by the main poller.</summary>
+    private volatile Func<string, bool> _claims;
+    private bool _disposed;
+    private string? _mainGpuName;
+    private string? _lastGpuId; // the GPU the main card's GPU rule is timing
     private DateTime _cfgStamp;
     private DevicePoller? _device;
     private GpuPoller? _gpu;
@@ -35,6 +42,8 @@ public sealed class BackgroundMonitor : IDisposable
     public BackgroundMonitor()
     {
         _reload = new Timer(_ => ReloadIfChanged(), null, Timeout.Infinite, Timeout.Infinite);
+        _cfg = ServiceSettings.Load();
+        _claims = CardSettings.ClaimedBy(_cfg.ExtraCards);
     }
 
     public void Start()
@@ -43,15 +52,17 @@ public sealed class BackgroundMonitor : IDisposable
         _cancelStamp = ServiceSettings.CancelRequestStamp(); // an old request from before this start means nothing
         ServiceSettings.Log($"Monitor starting (poll {_cfg.PollMs} ms, armed={_cfg.Shutdown.Enabled}, logging={_cfg.LogEnabled})");
 
-        _device = new DevicePoller(_cfg.PollMs);
+        // Reads the current claims each time, so a reload that claims or frees a meter is followed.
+        _device = new DevicePoller(_cfg.PollMs, _cfg.WireViewSerial, serial => _claims(serial));
         _device.ConnectionChanged += port => { ServiceSettings.Log(port == null ? "Device disconnected" : $"Device connected on {port}"); if (port == null) OnDisconnected(); };
         _device.Sample += OnSample;
-        _gpu = new GpuPoller(_cfg.PollMs, _cfg.GpuIndex);
+        _gpu = new GpuPoller(_cfg.PollMs, _cfg.GpuIndex, _cfg.GpuId);
         _gpu.Sample += OnGpu;
         _rules.MaxGap = TimeSpan.FromSeconds(Math.Max(10, _cfg.PollMs * 4 / 1000.0));
 
         _device.Start();
         _gpu.Start();
+        lock (_gate) StartExtras();
         _fps.SetInterval(_cfg.PollMs);
         _fps.Start();
         _reload.Change(5000, 5000);
@@ -63,6 +74,7 @@ public sealed class BackgroundMonitor : IDisposable
         lock (_gate)
         {
             _rules.Reset();
+            foreach (var w in _extras) w.Reconnect();
             _pendingSummary = "";
         }
         _device?.Reconnect();
@@ -74,6 +86,7 @@ public sealed class BackgroundMonitor : IDisposable
     {
         lock (_gate)
         {
+            if (_disposed) return;
             _last = s;
             if (_cfg.LogEnabled) _logger.Write(s, _lastGpu, _cfg.LogFolder, _cfg.LogIntervalSeconds);
             Evaluate(deviceFresh: true, gpuFresh: false);
@@ -84,7 +97,15 @@ public sealed class BackgroundMonitor : IDisposable
     {
         lock (_gate)
         {
+            if (_disposed) return;
+            if (GpuInfo.IsAnother(ref _lastGpuId, g?.Uuid))
+            {
+                // Another GPU is the main card's now: the GPU rule's timer was about the last one.
+                _rules.Reset(ShutdownRule.GpuTemperature);
+                ServiceSettings.Log("Main GPU changed: its rule timer starts over");
+            }
             _lastGpu = g;
+            if (!string.IsNullOrWhiteSpace(g?.Name)) _mainGpuName = g.Name;
             Evaluate(deviceFresh: false, gpuFresh: g != null);
         }
     }
@@ -93,6 +114,7 @@ public sealed class BackgroundMonitor : IDisposable
     {
         lock (_gate)
         {
+            if (_disposed) return;
             _last = null;
             Evaluate(deviceFresh: false, gpuFresh: false);
         }
@@ -109,7 +131,8 @@ public sealed class BackgroundMonitor : IDisposable
         if (stamp == _cancelStamp) return;
         _cancelStamp = stamp;
 
-        var suppressed = _rules.SuppressActive();
+        var suppressed = _rules.SuppressActive().Select(r => r.ToString()).ToList();
+        foreach (var w in _extras) suppressed.AddRange(w.Rules.SuppressActive().Select(r => $"{r} ({w.Label})"));
         bool wasIssued = _issued;
         if (_issued)
         {
@@ -122,12 +145,89 @@ public sealed class BackgroundMonitor : IDisposable
         PcShutdown.Log(_cfg.LogFolder, "Cancelled by user (service)" + (wasIssued ? ": scheduled shutdown aborted" : ""));
     }
 
-    private void Evaluate(bool deviceFresh, bool gpuFresh)
+    /// <summary>
+    /// One CardWatch per other card in the settings. A card whose id, GPU and meter are unchanged keeps its watcher (and its
+    /// rule timers); the others get a new one. Returns the removed watchers, already detached and with their CSVs closed,
+    /// for the caller to dispose after releasing the lock: disposing joins the polling threads, which may be waiting for the
+    /// lock in <see cref="OnExtra"/>. Caller holds the lock.
+    /// </summary>
+    private List<CardWatch> StartExtras()
+    {
+        var cfg = _cfg;
+        var tags = CardSettings.FileTags(cfg.ExtraCards);
+        var before = new List<CardWatch>(_extras);
+        // A kept watcher keeps its CSV name through a rename; a new card must not take that name.
+        var keptTags = new HashSet<string>(before.Where(w => cfg.ExtraCards.Any(w.Matches)).Select(w => w.FileTag), StringComparer.OrdinalIgnoreCase);
+        int added = 0;
+        var gone = CardWatch.Reconcile(_extras, cfg.ExtraCards, card =>
+        {
+            added++;
+            string tag = tags.TryGetValue(card.Id, out var t) ? t : card.FileTag();
+            if (keptTags.Contains(tag)) tag = card.Id;
+            var w = new CardWatch(card, cfg.PollMs, tag);
+            w.ConnectionChanged += (c, port) => ServiceSettings.Log(port == null ? $"Device disconnected ({c.Label})" : $"Device connected on {port} ({c.Label})");
+            w.Changed += OnExtra;
+            w.Start();
+            return w;
+        });
+        foreach (var w in gone)
+        {
+            w.Changed -= OnExtra;
+            w.Logger.Close(); // before a new watcher opens the same card's CSV
+        }
+        int kept = _extras.Count - added;
+        foreach (var w in _extras) if (before.Contains(w)) w.SetPollMs(cfg.PollMs);
+        if (added > 0 || gone.Count > 0)
+        {
+            ServiceSettings.Log($"Card watchers: {kept} kept, {added} added, {gone.Count} removed");
+            if (gone.Count > 0)
+                ServiceSettings.Log($"Rule timers reset for removed or rewired card(s): {string.Join(", ", gone.Select(w => w.Label))}");
+        }
+        return gone;
+    }
+
+    /// <summary>Detaches every watcher (caller holds the lock) and returns them for the caller to dispose after releasing it.</summary>
+    private List<CardWatch> StopExtras()
+    {
+        var gone = new List<CardWatch>(_extras);
+        foreach (var w in gone) w.Changed -= OnExtra;
+        _extras.Clear();
+        return gone;
+    }
+
+    private static void DisposeAll(List<CardWatch> watches)
+    {
+        foreach (var w in watches) w.Dispose();
+    }
+
+    private void OnExtra(CardWatch w, bool deviceFresh, bool gpuFresh)
+    {
+        lock (_gate)
+        {
+            if (_disposed || !_extras.Contains(w)) return; // stopped, or replaced by a reload meanwhile
+            if (_cfg.LogEnabled) w.Log(deviceFresh, gpuFresh, _cfg.LogFolder, _cfg.LogIntervalSeconds);
+            Evaluate(deviceFresh: false, gpuFresh: false, extra: w, extraDeviceFresh: deviceFresh, extraGpuFresh: gpuFresh);
+        }
+    }
+
+    private void Evaluate(bool deviceFresh, bool gpuFresh, CardWatch? extra = null, bool extraDeviceFresh = false, bool extraGpuFresh = false)
     {
         CheckCancelRequest();
         var now = DateTime.Now;
         var gpu = _lastGpu != null && (now - _lastGpu.Timestamp).TotalSeconds < 10 ? _lastGpu : null;
-        var result = _rules.Evaluate(_last, gpu, now, _cfg.Shutdown, deviceFresh, gpuFresh);
+        var main = _rules.Evaluate(_last, gpu, now, _cfg.Shutdown, deviceFresh, gpuFresh);
+        if (_extras.Count > 0) main = CardWatch.Tag(main, CardWatch.LabelFor(_mainGpuName, _cfg.WireViewSerial, "Main"), "");
+        var pending = new List<PendingRule>(main.Pending);
+        PendingRule? triggered = main.Triggered;
+        foreach (var w in _extras)
+        {
+            // Every card's timers run on each call so their gap and grace checks happen; only the card that read counts it as fresh.
+            bool df = w == extra && extraDeviceFresh, gf = w == extra && extraGpuFresh;
+            var r = w.EvaluateRules(now, _cfg.Shutdown, df, gf);
+            pending.AddRange(r.Pending);
+            triggered ??= r.Triggered;
+        }
+        var result = new ShutdownEvaluation(pending, triggered);
 
         // Log a rule starting or stopping to count, but not every tick.
         string summary = string.Join("; ", result.Pending.Select(p => p.Condition));
@@ -169,29 +269,48 @@ public sealed class BackgroundMonitor : IDisposable
         if (_reloadTicks++ % 120 == 2) PlatformServices.Current.TrimMemory();
 
         // A cancel must work even while no samples arrive (device unplugged, GPU gone).
-        lock (_gate) CheckCancelRequest();
+        lock (_gate)
+        {
+            if (_disposed) return;
+            CheckCancelRequest();
+        }
 
         var stamp = Stamp();
         if (stamp == _cfgStamp) return;
+        List<CardWatch> gone = new();
         lock (_gate)
         {
+            if (_disposed) return;
             _cfgStamp = stamp;
+            var old = _cfg;
             _cfg = ServiceSettings.Load();
-            if (_device != null) _device.IntervalMs = _cfg.PollMs;
-            if (_gpu != null) { _gpu.IntervalMs = _cfg.PollMs; _gpu.DeviceIndex = _cfg.GpuIndex; }
+            _claims = CardSettings.ClaimedBy(_cfg.ExtraCards);
+            if (_device != null) { _device.IntervalMs = _cfg.PollMs; _device.WantedSerial = _cfg.WireViewSerial; }
+            if (_gpu != null) { _gpu.IntervalMs = _cfg.PollMs; _gpu.DeviceIndex = _cfg.GpuIndex; _gpu.DeviceId = _cfg.GpuId; }
             _fps.SetInterval(_cfg.PollMs);
             _rules.MaxGap = TimeSpan.FromSeconds(Math.Max(10, _cfg.PollMs * 4 / 1000.0));
-            if (!_cfg.LogEnabled) _logger.Close();
+            if (!CardSettings.SameList(old.ExtraCards, _cfg.ExtraCards)) gone = StartExtras();
+            else foreach (var w in _extras) w.SetPollMs(_cfg.PollMs);
+            if (!_cfg.LogEnabled) { _logger.Close(); foreach (var w in _extras) w.Logger.Close(); }
             ServiceSettings.Log($"Settings reloaded (poll {_cfg.PollMs} ms, armed={_cfg.Shutdown.Enabled}, logging={_cfg.LogEnabled})");
         }
+        DisposeAll(gone);
     }
 
     public void Dispose()
     {
+        List<CardWatch> gone;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            gone = StopExtras();
+        }
         _reload.Dispose();
         _fps.Dispose();
         _device?.Dispose();
         _gpu?.Dispose();
+        DisposeAll(gone);
         _logger.Dispose();
         ServiceSettings.Log("Monitor stopped");
     }

@@ -23,6 +23,8 @@ public sealed class PowerHistory
     }
 
     public IEnumerable<(DateTime T, double W)> Since(DateTime from) => _points.Where(p => p.T >= from);
+
+    public void Clear() => _points.Clear();
 }
 
 public sealed record FaultEvent(DateTime Time, Fault Fault, bool Active);

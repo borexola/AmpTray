@@ -35,10 +35,20 @@ public interface ISettingsHost
     bool SetServiceInstalled(bool on);
     bool StartupEnabled { get; set; }
     string LogStatus { get; }
+    /// <summary>The NVIDIA GPUs found, for the picker; empty without a driver.</summary>
+    System.Collections.Generic.IReadOnlyList<Gpu.GpuInfo> Gpus { get; }
+    /// <summary>The GPU a WireView's power seems to follow, when that is not its card's GPU; null when there is nothing to suggest.</summary>
+    (string Serial, string GpuUuid)? PairingSuggestion { get; }
+    /// <summary>The serial of the meter card 1 is reading now, "" when none: with card 1 on "Any" that meter counts as card 1's.</summary>
+    string MainMeterInUse { get; }
+    /// <summary>Whether a card is reading this meter now (its port is open). Asked of what the app already knows: nothing goes to a meter.</summary>
+    bool MeterConnected(string serial);
     /// <summary>The key combo that shows and hides the widget.</summary>
     Ui.HotkeyController Hotkey { get; }
     /// <summary>A release found by a manual check: show it on the widget and in the tray menu as well.</summary>
     void ShowUpdate(UpdateInfo info);
+    /// <summary>Whether RivaTuner Statistics Server is there for the in-game overlay, looked up now. Nothing is written for it.</summary>
+    Overlay.RtssState OverlayState { get; }
 }
 
 public partial class SettingsWindow : Window
@@ -80,18 +90,10 @@ public partial class SettingsWindow : Window
             ["Logs"] = BuildLogsPage,
             ["About"] = BuildAboutPage,
         };
-        _current = PageKeys.FirstOrDefault(k => k.Replace(" ", "").Equals(page?.Replace(" ", ""), StringComparison.OrdinalIgnoreCase)) ?? _current;
+        _current = KeyFor(page) ?? _current; // the navigation is built with the first page (SyncNav)
 
-        foreach (var key in PageKeys)
-        {
-            string k = key;
-            var item = new RadioButton { GroupName = "nav", Style = Res("NavItem"), IsChecked = k == _current };
-            item.Checked += (_, _) => ShowPage(k);
-            Nav.Children.Add(item);
-            _nav[k] = item;
-        }
-
-        TitleBar.MouseLeftButtonDown += (_, e) => { if (e.ButtonState == MouseButtonState.Pressed) DragMove(); };
+        InitResizing();
+        TitleBar.MouseLeftButtonDown += OnTitleBarPressed;
         CloseButton.Click += (_, _) => Close();
         KeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
         // A number typed but not yet confirmed with Enter/Tab must not be lost on Close or Escape.
@@ -99,11 +101,313 @@ public partial class SettingsWindow : Window
 
         Loc.Changed += OnLanguageChanged;
         Closed += (_, _) => { Loc.Changed -= OnLanguageChanged; LeavePage(); };
-        SourceInitialized += (_, _) => Native.RoundCorners(new System.Windows.Interop.WindowInteropHelper(this).Handle);
+        SourceInitialized += (_, _) =>
+        {
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            Native.RoundCorners(hwnd);
+            HideSystemBorder(hwnd);
+        };
 
         ApplyLanguage();
         ShowPage(_current);
     }
+
+    // ===== Size: resizable from its edges (WindowChrome in the XAML), maximized by a double-click on the title bar, remembered =====
+    private double _openedWidth, _openedHeight; // what the window opened with: closing at this size saves nothing
+
+    private void InitResizing()
+    {
+        // Until the user resizes it this is the 640 x 640 window it always was. The screen is not known yet (the
+        // window is centred on the one the mouse is on): the work area is applied once the window exists.
+        Width = Settings.SettingsSideToOpen(_s.SettingsWidth, Settings.MinSettingsWidth, double.NaN);
+        Height = Settings.SettingsSideToOpen(_s.SettingsHeight, Settings.MinSettingsHeight, double.NaN);
+        _openedWidth = Width;
+        _openedHeight = Height;
+        SourceInitialized += (_, _) =>
+        {
+            FitToWorkArea();
+            (PresentationSource.FromVisual(this) as System.Windows.Interop.HwndSource)?.AddHook(SizeHook);
+        };
+        StateChanged += (_, _) =>
+        {
+            // Maximized it fills the work area: square corners, and no resize band along the screen's edges.
+            bool normal = WindowState == WindowState.Normal;
+            WindowFrame.CornerRadius = new CornerRadius(normal ? 12 : 0);
+            Chrome.ResizeBorderThickness = new Thickness(normal ? 6 : 0);
+            if (normal) _beforeMaximize = null; // back to normal by whatever way: nothing left to put back
+        };
+        Closing += (_, _) => SaveSize();
+    }
+
+    /// <summary>Drags the window; a double-click maximizes it to the work area and back. While maximized a drag does nothing.</summary>
+    private void OnTitleBarPressed(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount == 2)
+        {
+            ToggleMaximized();
+            e.Handled = true;
+        }
+        else if (e.ButtonState == MouseButtonState.Pressed && WindowState == WindowState.Normal) DragMove();
+    }
+
+    // Where the window was when the double-click maximized it (pixels on the screen): where the next one puts it back.
+    private RECT? _beforeMaximize;
+
+    /// <summary>
+    /// Maximizes to the work area, or goes back to exactly where the window was before. Windows keeps a "normal
+    /// position" of its own for that, but it is not always the place the user left the window at: after a resize that
+    /// reached the top or bottom of the screen (which Windows answers by stretching the window over the full height,
+    /// its "vertical maximize") that position is still the one from before the resize. So the place is written into
+    /// Windows' record before maximizing, and checked again after the way back.
+    /// </summary>
+    private void ToggleMaximized()
+    {
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (WindowState == WindowState.Maximized)
+        {
+            var back = _beforeMaximize;
+            WindowState = WindowState.Normal; // clears _beforeMaximize (StateChanged)
+            if (back is { } r && hwnd != IntPtr.Zero && GetWindowRect(hwnd, out var now) && !Same(now, r))
+                Native.SetWindowPos(hwnd, IntPtr.Zero, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, SWP_NOZORDER | SWP_NOACTIVATE);
+            return;
+        }
+        if (WindowState != WindowState.Normal) return;
+        if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out var here))
+        {
+            SetNormalPosition(hwnd, here);
+            WindowState = WindowState.Maximized;
+            _beforeMaximize = here;
+        }
+        else WindowState = WindowState.Maximized;
+    }
+
+    private static bool Same(RECT a, RECT b) => a.Left == b.Left && a.Top == b.Top && a.Right == b.Right && a.Bottom == b.Bottom;
+
+    /// <summary>
+    /// Makes Windows' record of the window's normal position (what restoring from maximized goes to, and what
+    /// RestoreBounds reads) the rectangle given, when it is another one. Changes nothing on the screen.
+    /// </summary>
+    private static void SetNormalPosition(IntPtr hwnd, RECT screen)
+    {
+        try
+        {
+            var wp = new WINDOWPLACEMENT { length = System.Runtime.InteropServices.Marshal.SizeOf<WINDOWPLACEMENT>() };
+            if (!GetWindowPlacement(hwnd, ref wp)) return;
+            // The record is in workspace coordinates: the screen's, less where the primary screen's work area starts (a taskbar at the top or left).
+            const uint MONITOR_DEFAULTTOPRIMARY = 1;
+            var mi = new MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>() };
+            if (!GetMonitorInfo(MonitorFromPoint(new POINT(), MONITOR_DEFAULTTOPRIMARY), ref mi)) return;
+            int dx = mi.rcWork.Left - mi.rcMonitor.Left, dy = mi.rcWork.Top - mi.rcMonitor.Top;
+            var want = new RECT { Left = screen.Left - dx, Top = screen.Top - dy, Right = screen.Right - dx, Bottom = screen.Bottom - dy };
+            if (Same(wp.rcNormalPosition, want)) return;
+            wp.rcNormalPosition = want;
+            wp.flags = 0;
+            // showCmd stays what it is (normal here): only the rectangle is corrected.
+            SetWindowPlacement(hwnd, ref wp);
+        }
+        catch
+        {
+            // The check after restoring still puts the window back.
+        }
+    }
+
+    /// <summary>
+    /// Windows 11 draws a one-pixel border around a window that can be resized. This window has its own edge (and had
+    /// no such border while it had a fixed size): ask for none. Rounded corners and the shadow stay. Not known to older Windows.
+    /// </summary>
+    private static void HideSystemBorder(IntPtr hwnd)
+    {
+        const int DWMWA_BORDER_COLOR = 34;
+        const uint DWMWA_COLOR_NONE = 0xFFFFFFFE;
+        if (hwnd == IntPtr.Zero || Environment.OSVersion.Version.Build < 22000) return;
+        int none = unchecked((int)DWMWA_COLOR_NONE);
+        try { Native.DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref none, sizeof(int)); } catch { }
+    }
+
+    /// <summary>A saved size larger than the work area of the screen the window opens on is cut to it, and the window centred again.</summary>
+    private void FitToWorkArea()
+    {
+        if (_s.SettingsWidth == null && _s.SettingsHeight == null) return; // never resized: exactly as it always opened
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (!TryGetMonitor(hwnd, out var mi)) return;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double roomW = (mi.rcWork.Right - mi.rcWork.Left) / dpi.DpiScaleX, roomH = (mi.rcWork.Bottom - mi.rcWork.Top) / dpi.DpiScaleY;
+        double w = Settings.SettingsSideToOpen(_s.SettingsWidth, Settings.MinSettingsWidth, roomW);
+        double h = Settings.SettingsSideToOpen(_s.SettingsHeight, Settings.MinSettingsHeight, roomH);
+        if (w == Width && h == Height) return;
+        Width = _openedWidth = w;
+        Height = _openedHeight = h;
+        Left = mi.rcWork.Left / dpi.DpiScaleX + Math.Max(0, (roomW - w) / 2);
+        Top = mi.rcWork.Top / dpi.DpiScaleY + Math.Max(0, (roomH - h) / 2);
+    }
+
+    /// <summary>Remembers the size the user gave the window (not that it was maximized); an untouched window writes nothing.</summary>
+    private void SaveSize()
+    {
+        double w = ActualWidth, h = ActualHeight;
+        if (WindowState != WindowState.Normal)
+        {
+            var normal = RestoreBounds;
+            if (normal.IsEmpty) return;
+            w = normal.Width;
+            h = normal.Height;
+        }
+        if (_s.KeepSettingsSize(_openedWidth, _openedHeight, w, h)) _s.Save();
+    }
+
+    /// <summary>
+    /// Windows asks how large the window may be. A borderless window has no answer of its own that fits: maximized it
+    /// would hang over the screen's edges or the taskbar. So: maximized is exactly the work area of the monitor it is
+    /// on, and dragged by an edge it gets no larger than that (but is never forced below what it opened with).
+    /// </summary>
+    private IntPtr SizeHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        const int WM_GETMINMAXINFO = 0x0024;
+        if (msg != WM_GETMINMAXINFO) return EdgeDragHook(hwnd, msg, wParam, lParam, ref handled);
+        if (!TryGetMonitor(hwnd, out var mi)) return IntPtr.Zero;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var info = System.Runtime.InteropServices.Marshal.PtrToStructure<MINMAXINFO>(lParam);
+        int workW = mi.rcWork.Right - mi.rcWork.Left, workH = mi.rcWork.Bottom - mi.rcWork.Top;
+        int minW = (int)Math.Ceiling(MinWidth * dpi.DpiScaleX), minH = (int)Math.Ceiling(MinHeight * dpi.DpiScaleY);
+        info.ptMaxPosition = new POINT { X = mi.rcWork.Left - mi.rcMonitor.Left, Y = mi.rcWork.Top - mi.rcMonitor.Top };
+        info.ptMaxSize = new POINT { X = workW, Y = workH };
+        info.ptMinTrackSize = new POINT { X = minW, Y = minH };
+        info.ptMaxTrackSize = new POINT
+        {
+            X = Math.Max(Math.Max(workW, minW), (int)Math.Ceiling(_openedWidth * dpi.DpiScaleX)),
+            Y = Math.Max(Math.Max(workH, minH), (int)Math.Ceiling(_openedHeight * dpi.DpiScaleY)),
+        };
+        System.Runtime.InteropServices.Marshal.StructureToPtr(info, lParam, false);
+        handled = true; // WPF's own answer would put its limits back
+        return IntPtr.Zero;
+    }
+
+    // A drag of an edge or corner, from WM_ENTERSIZEMOVE to WM_EXITSIZEMOVE: the rectangle the drag asked for last.
+    private bool _inSizeMove;
+    private RECT? _dragged;
+
+    /// <summary>
+    /// Keeps a drag of an edge or corner to what the user dragged. Two things would otherwise happen:
+    /// the edge can be pulled past the work area (under the taskbar), and when the pointer reaches the top or bottom of
+    /// the screen Windows stretches the window over the screen's full height ("vertical maximize"), which moves the
+    /// opposite edge too and leaves Windows with the old rectangle as the one to restore to. Here the dragged edge
+    /// stops at the work area, and the window ends the drag as the rectangle it was dragged to: an edge that was not
+    /// dragged never moves.
+    /// </summary>
+    private IntPtr EdgeDragHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        const int WM_SIZING = 0x0214, WM_ENTERSIZEMOVE = 0x0231, WM_EXITSIZEMOVE = 0x0232, WM_WINDOWPOSCHANGING = 0x0046;
+        const int WMSZ_LEFT = 1, WMSZ_RIGHT = 2, WMSZ_TOP = 3, WMSZ_BOTTOM = 6; // corners: TOP or BOTTOM + LEFT or RIGHT
+        const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002;
+        switch (msg)
+        {
+            case WM_ENTERSIZEMOVE:
+                _inSizeMove = true;
+                _dragged = null;
+                break;
+
+            case WM_SIZING:
+            {
+                if (!_inSizeMove || lParam == IntPtr.Zero) break;
+                var r = System.Runtime.InteropServices.Marshal.PtrToStructure<RECT>(lParam);
+                int edge = wParam.ToInt32();
+                bool top = edge is >= WMSZ_TOP and < WMSZ_BOTTOM, bottom = edge >= WMSZ_BOTTOM;
+                bool left = edge % 3 == WMSZ_LEFT, right = edge % 3 == WMSZ_RIGHT;
+                if (TryGetMonitor(hwnd, out var mi) && GetWindowRect(hwnd, out var now))
+                {
+                    // The dragged edge stops at the work area's; one that is already beyond it (the window was moved there) may stay.
+                    var w = mi.rcWork;
+                    if (bottom && r.Bottom > w.Bottom) r.Bottom = Math.Max(w.Bottom, Math.Min(r.Bottom, now.Bottom));
+                    if (top && r.Top < w.Top) r.Top = Math.Min(w.Top, Math.Max(r.Top, now.Top));
+                    if (right && r.Right > w.Right) r.Right = Math.Max(w.Right, Math.Min(r.Right, now.Right));
+                    if (left && r.Left < w.Left) r.Left = Math.Min(w.Left, Math.Max(r.Left, now.Left));
+                    // Never below the smallest size (a window whose top is near the bottom of the screen has less room than that).
+                    var dpi = VisualTreeHelper.GetDpi(this);
+                    int minW = (int)Math.Ceiling(MinWidth * dpi.DpiScaleX), minH = (int)Math.Ceiling(MinHeight * dpi.DpiScaleY);
+                    if (r.Bottom - r.Top < minH) { if (top) r.Top = r.Bottom - minH; else r.Bottom = r.Top + minH; }
+                    if (r.Right - r.Left < minW) { if (left) r.Left = r.Right - minW; else r.Right = r.Left + minW; }
+                    System.Runtime.InteropServices.Marshal.StructureToPtr(r, lParam, false);
+                }
+                _dragged = r;
+                break; // not marked handled: Windows goes on with the rectangle as it is now
+            }
+
+            case WM_WINDOWPOSCHANGING:
+            {
+                // During the drag every change is the dragged rectangle; what differs is Windows' stretch to the full height. Keep to the drag.
+                if (!_inSizeMove || _dragged is not { } r || lParam == IntPtr.Zero || WindowState != WindowState.Normal) break;
+                var pos = System.Runtime.InteropServices.Marshal.PtrToStructure<WINDOWPOS>(lParam);
+                bool changed = false;
+                if ((pos.flags & SWP_NOMOVE) == 0 && (pos.x != r.Left || pos.y != r.Top)) { pos.x = r.Left; pos.y = r.Top; changed = true; }
+                if ((pos.flags & SWP_NOSIZE) == 0 && (pos.cx != r.Right - r.Left || pos.cy != r.Bottom - r.Top)) { pos.cx = r.Right - r.Left; pos.cy = r.Bottom - r.Top; changed = true; }
+                if (changed) System.Runtime.InteropServices.Marshal.StructureToPtr(pos, lParam, false);
+                break;
+            }
+
+            case WM_EXITSIZEMOVE:
+            {
+                _inSizeMove = false;
+                var dragged = _dragged;
+                _dragged = null;
+                // Once Windows is done with the drag (it may apply its stretch only now): the window is where it was dragged to, and that is its normal place.
+                if (dragged is { } r) Dispatcher.BeginInvoke(() => SettleAfterDrag(r));
+                break;
+            }
+        }
+        return IntPtr.Zero;
+    }
+
+    private void SettleAfterDrag(RECT dragged)
+    {
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero || _inSizeMove || WindowState != WindowState.Normal) return;
+        if (GetWindowRect(hwnd, out var now) && !Same(now, dragged))
+            Native.SetWindowPos(hwnd, IntPtr.Zero, dragged.Left, dragged.Top, dragged.Right - dragged.Left, dragged.Bottom - dragged.Top, SWP_NOZORDER | SWP_NOACTIVATE);
+        SetNormalPosition(hwnd, dragged);
+    }
+
+    private const uint SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010;
+
+    private static bool TryGetMonitor(IntPtr hwnd, out MONITORINFO mi)
+    {
+        const uint MONITOR_DEFAULTTONEAREST = 2;
+        mi = new MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>() };
+        if (hwnd == IntPtr.Zero) return false;
+        try
+        {
+            IntPtr monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            return monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref mi);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct POINT { public int X, Y; }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct RECT { public int Left, Top, Right, Bottom; }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MINMAXINFO { public POINT ptReserved, ptMaxSize, ptMaxPosition, ptMinTrackSize, ptMaxTrackSize; }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MONITORINFO { public int cbSize; public RECT rcMonitor, rcWork; public int dwFlags; }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct WINDOWPOS { public IntPtr hwnd, hwndInsertAfter; public int x, y, cx, cy; public uint flags; }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct WINDOWPLACEMENT { public int length, flags, showCmd; public POINT ptMinPosition, ptMaxPosition; public RECT rcNormalPosition; }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool GetWindowPlacement(IntPtr hwnd, ref WINDOWPLACEMENT placement);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetWindowPlacement(IntPtr hwnd, ref WINDOWPLACEMENT placement);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(POINT point, uint flags);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
 
     private void OnLanguageChanged()
     {
@@ -115,17 +419,21 @@ public partial class SettingsWindow : Window
     {
         TitleText.Text = Loc.T("Settings");
         CloseButton.ToolTip = Loc.T("Close");
-        foreach (var (key, item) in _nav) item.Content = Loc.T(key);
+        foreach (var (key, item) in _nav)
+            if (!IsCardKey(key)) item.Content = Loc.T(key);
     }
 
     private void ShowPage(string name)
     {
         CommitPending();
         LeavePage();
-        _current = name;
+        ReadCards(meters: true);
+        _current = name = ResolvePage(name);
+        SyncNav();
         Page.Children.Clear();
         _syncs.Clear();
-        _pages[name]();
+        if (IsCardKey(name)) BuildCardPage(CardOf(name));
+        else _pages[name]();
     }
 
     private void LeavePage()
@@ -141,7 +449,16 @@ public partial class SettingsWindow : Window
     /// </summary>
     public void SyncFromSettings()
     {
-        foreach (var sync in _syncs) sync();
+        // Cards may have come or gone (another GPU found, a card added or removed): the pages follow.
+        bool mode = _cardsMode;
+        ReadCards(meters: false);
+        if (mode != _cardsMode || ResolvePage(_current) != _current)
+        {
+            ShowPage(_current);
+            return;
+        }
+        SyncNav();
+        foreach (var sync in _syncs.ToList()) sync();
     }
 
     private void CommitPending()
@@ -167,9 +484,317 @@ public partial class SettingsWindow : Window
         Toggle(Loc.T("Faults"), Loc.T("Active and logged device faults"), () => _s.ShowFaults, v => _s.ShowFaults = v);
         Toggle(Loc.T("Use these choices in the expanded view too"), Loc.T("In a window or on a full screen. Fewer panels leave more room, so the rest is drawn larger."),
             () => _s.ExpandedUsesPanelChoices, v => _s.ExpandedUsesPanelChoices = v);
+        AddCardOffer();
 
         Header(Loc.T("Top bar"), Loc.T("Shown in both views when an NVIDIA GPU is present."));
         Toggle(Loc.T("GPU temperature at the top"), Loc.T("Gauge with the GPU (and memory) temperature next to the GPU name"), () => _s.ShowGpuTemp, v => _s.ShowGpuTemp = v);
+        FpsRows();
+
+        Header(Loc.T("View"), null);
+        Segmented(Loc.T("Layout"), new[] { (Loc.T("Compact"), false), (Loc.T("Expanded"), true) }, () => _s.Expanded, v => _s.Expanded = v);
+        Note(Loc.T("Expanded adds per-wire watts and peaks, temperature maxima, GPU details, a taller graph with session stats, and a full fault table with recent events. Double-click the widget to switch.") + " " + Loc.T("The widget always starts compact.") + " " + Loc.T("A window or a full screen starts the way it was left."));
+
+        Header(Loc.T("Power graph"), null);
+        Segmented(Loc.T("Time window"), new[] { (Loc.F("{0} min", 1), 60), (Loc.F("{0} min", 5), 300), (Loc.F("{0} min", 15), 900), (Loc.F("{0} h", 1), 3600) },
+            () => _s.GraphWindowSeconds, v => _s.GraphWindowSeconds = v);
+    }
+
+    // ===== Cards mode: a page per card =====
+    // With more than one GPU, or any card besides card 1, the navigation lists one page per card in place of
+    // "Panels": what the card is (GPU, WireView) and how its widget looks. With one card the pages are as they always were.
+    // Card 1 is the settings' own GPU and meter (what the tray icon, the window and full screen follow); GPUs are kept by
+    // UUID, meters by USB serial. A card always has a GPU or a meter, and no two cards have the same GPU or meter.
+
+    /// <summary>Page keys of the cards: this prefix alone is card 1, with a card's id after it another card.</summary>
+    public const string CardPrefix = "Card:";
+    private const string AddCardKey = "+Card";
+
+    private List<Gpu.GpuInfo> _gpus = new();
+    private List<Platform.UsbSerialPort> _meters = new();
+    private bool _cardsMode;
+    private string _navShape = "\n";
+    private RadioButton? _addCard;
+
+    /// <summary>The GPUs and meters there are now (USB listing only; nothing is sent to a meter), and whether that makes several cards.</summary>
+    private void ReadCards(bool meters)
+    {
+        _gpus = _host.Gpus.Where(g => g.Uuid.Length > 0).ToList();
+        if (meters) _meters = Device.WireViewReader.Present().Where(m => m.Serial.Length > 0).ToList();
+        // Not by the meters alone: they are listed by a USB ID other boards share, and Windows can remember one that is
+        // gone. Two WireViews on one GPU get "Add card" on the Panels page instead (AddCardOffer).
+        _cardsMode = _gpus.Count >= 2 || _s.ExtraCards.Count > 0;
+    }
+
+    private List<string> NavKeys()
+    {
+        if (!_cardsMode) return PageKeys.ToList();
+        var keys = new List<string> { CardPrefix };
+        keys.AddRange(_s.ExtraCards.Select(c => CardPrefix + c.Id));
+        keys.Add(AddCardKey);
+        keys.AddRange(PageKeys.Skip(1));
+        return keys;
+    }
+
+    private static bool IsCardKey(string key) => key.StartsWith(CardPrefix, StringComparison.Ordinal);
+
+    /// <summary>The card a page key names: null for card 1.</summary>
+    private CardSettings? CardOf(string key) => _s.ExtraCards.FirstOrDefault(c => CardPrefix + c.Id == key);
+
+    /// <summary>The page to show for a key: "Panels" is card 1's page in cards mode, a card that is gone is card 1, and a card's page is "Panels" with one card.</summary>
+    private string ResolvePage(string name)
+    {
+        if (IsCardKey(name)) return !_cardsMode ? PageKeys[0] : name == CardPrefix || CardOf(name) != null ? name : CardPrefix;
+        if (!_pages.ContainsKey(name)) name = PageKeys[0];
+        return _cardsMode && name == PageKeys[0] ? CardPrefix : name;
+    }
+
+    /// <summary>Opens a page from outside (a card widget's settings button): a page key, or a card's key.</summary>
+    public void GoTo(string? page)
+    {
+        if (page != null) ShowPage(KeyFor(page) ?? _current);
+    }
+
+    private static string? KeyFor(string? page) =>
+        page != null && IsCardKey(page) ? page
+        : PageKeys.FirstOrDefault(k => k.Replace(" ", "").Equals(page?.Replace(" ", ""), StringComparison.OrdinalIgnoreCase));
+
+    private string NavTitle(string key) =>
+        key == CardPrefix ? CardTitle(1, "", MainGpuOf(_gpus), _s.WireViewSerial, _gpus)
+        : CardOf(key) is { } card ? CardTitle(card, _gpus) : "";
+
+    /// <summary>The navigation for the pages there are now: built again when cards came or went, its texts and selection always.</summary>
+    private void SyncNav()
+    {
+        var keys = NavKeys();
+        string shape = string.Join("|", keys);
+        if (shape != _navShape)
+        {
+            _navShape = shape;
+            Nav.Children.Clear();
+            _nav.Clear();
+            _addCard = null;
+            foreach (var key in keys)
+            {
+                string k = key;
+                if (k == AddCardKey)
+                {
+                    var add = new RadioButton { GroupName = "nav-add", Style = Res("NavItem") };
+                    add.Click += (_, _) => { add.IsChecked = false; AddCard(); };
+                    Nav.Children.Add(add);
+                    _addCard = add;
+                    continue;
+                }
+                var item = new RadioButton { GroupName = "nav", Style = Res("NavItem"), IsChecked = k == _current };
+                item.Checked += (_, _) => { if (_current != k) ShowPage(k); };
+                Nav.Children.Add(item);
+                _nav[k] = item;
+            }
+        }
+        foreach (var (key, item) in _nav)
+        {
+            if (!IsCardKey(key)) { item.Content = Loc.T(key); continue; }
+            string title = NavTitle(key);
+            if (item.Content is TextBlock t) { if (t.Text != title) t.Text = title; }
+            else item.Content = new TextBlock { Text = title, TextTrimming = TextTrimming.CharacterEllipsis };
+            item.ToolTip = title;
+        }
+        if (_nav.TryGetValue(_current, out var nav) && nav.IsChecked != true) nav.IsChecked = true;
+        if (_addCard != null)
+        {
+            _addCard.Content = "+ " + Loc.T("Add card");
+            _addCard.IsEnabled = _s.ExtraCards.Count < CardSettings.MaxExtra && NextCard() != null;
+            _addCard.Opacity = _addCard.IsEnabled ? 1 : 0.45;
+        }
+    }
+
+    /// <summary>A new card gets a GPU no card has, else a meter no card has; null when there is neither.</summary>
+    private CardSettings? NextCard()
+    {
+        string main = MainGpuOf(_gpus);
+        string? gpu = _gpus.Select(g => g.Uuid).FirstOrDefault(u => !SameId(u, main) && _s.ExtraCards.All(c => !SameId(c.GpuId, u)));
+        if (gpu != null) return new CardSettings { GpuId = gpu, WireViewSerial = "" };
+        // Card 1 on "Any": the meter it is reading is its own, as a chosen one would be. While it reads none, one free
+        // meter stays for it.
+        bool any = _s.WireViewSerial.Length == 0;
+        string inUse = any ? _host.MainMeterInUse : "";
+        var free = _meters.Select(m => m.Serial).Where(s => !SameId(s, _s.WireViewSerial) && !SameId(s, inUse) && !MeterTaken(s, null)).ToList();
+        string? meter = free.Count > (any && inUse.Length == 0 ? 1 : 0) ? free[0] : null;
+        return meter == null ? null : new CardSettings { GpuId = "", WireViewSerial = meter };
+    }
+
+    /// <summary>
+    /// One GPU and two or more WireViews, no other card yet: "Add card" on the Panels page, the way in to a card for the
+    /// second meter (the navigation then lists the cards). With fewer meters nothing is added to the page.
+    /// </summary>
+    private void AddCardOffer()
+    {
+        if (_cardsMode || _meters.Count < 2 || NextCard() == null) return;
+        var add = new Button { Content = "+ " + Loc.T("Add card"), Style = Res("PillButton"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 12, 0, 0), Padding = new Thickness(14, 6, 14, 7) };
+        add.Click += (_, _) => AddCard();
+        Page.Children.Add(add);
+        Note(Loc.T("A card is a GPU and the WireView on its power cable. Card 1 is the one the tray icon, the window and full screen follow; every card gets the same alerts, shutdown rules and logging."));
+    }
+
+    /// <summary>"Add card" in the navigation: the new card looks like card 1 does now, and its page opens.</summary>
+    private void AddCard()
+    {
+        if (_s.ExtraCards.Count >= CardSettings.MaxExtra || NextCard() is not { } card) return;
+        // With another card, card 1 keeps its GPU by UUID: should the driver's order change, the index could land on this card's GPU.
+        string main = MainGpuOf(_gpus);
+        if (_s.GpuId.Length == 0 && main.Length > 0) _s.GpuId = main;
+        card.Look = WidgetLook.From(_s);
+        _s.ExtraCards.Add(card);
+        ShowPage(CardPrefix + card.Id);
+        Changed();
+    }
+
+    /// <summary>A card's page: what it is, then how its widget looks. <paramref name="card"/> is null for card 1.</summary>
+    private void BuildCardPage(CardSettings? card)
+    {
+        var gpus = _gpus;
+        var meters = _meters;
+        bool first = card == null;
+        Header(NavTitle(_current), Loc.T("A card is a GPU and the WireView on its power cable. Card 1 is the one the tray icon, the window and full screen follow; every card gets the same alerts, shutdown rules and logging.")
+            + " " + Loc.T("A card without a WireView is watched for its GPU readings; one without a GPU for its WireView's."));
+        var heading = (TextBlock)Page.Children[0];
+
+        // The pairing note: AmpTray thinks the meter is on another card's GPU. Its pill pairs them through the swaps below.
+        var pairText = new TextBlock { FontSize = 11.5, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        pairText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+        var pair = new Button { Content = Loc.T("Pair them"), Style = Res("PillButton"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(14, 6, 14, 7) };
+        DockPanel.SetDock(pair, Dock.Right);
+        var pairRow = new DockPanel { Margin = new Thickness(0, 2, 0, 6) };
+        pairRow.Children.Add(pair);
+        pairRow.Children.Add(pairText);
+        Page.Children.Add(pairRow);
+
+        // After a choice made here: the page again, since another card's rows, the titles, the navigation and the panels offered may all follow.
+        void Rebuild() => ShowPage(_current);
+        // After a change from outside (the tray menu's "Show" items, a new pairing suggestion): the rows in place.
+        var updates = new List<Action>();
+        void Refresh()
+        {
+            foreach (var update in updates.ToList()) update();
+            string title = NavTitle(_current);
+            if (heading.Text != title) heading.Text = title;
+            string? pairGpu = PairingGpu(gpus);
+            pairRow.Visibility = pairGpu == null ? Visibility.Collapsed : Visibility.Visible;
+            if (pairGpu == null) return;
+            pairText.Text = string.Format(CultureInfo.CurrentCulture, Loc.T("The WireView seems to be on {0}."), pairGpu);
+            pair.IsEnabled = Pair(gpus, apply: false);
+        }
+        pair.Click += (_, _) =>
+        {
+            if (Pair(gpus, apply: true)) Changed();
+            Rebuild();
+        };
+        _syncs.Add(Refresh);
+
+        Page.Children.Add(card == null ? FirstCardEditor(Rebuild, updates, gpus, meters) : CardEditor(card, Rebuild, updates, gpus, meters));
+        Refresh();
+        // A meter plugged in, pulled out or taken up by a card shows without a change of settings: the rows are brought up
+        // to date every 2 s (the dot, "not plugged in" and the chips' labels). Which rows and chips there are stays as built.
+        var follow = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        follow.Tick += (_, _) =>
+        {
+            // The USB listing again (nothing is sent to a meter): the rows say "not plugged in" from it.
+            try { _meters = Device.WireViewReader.Present().Where(m => m.Serial.Length > 0).ToList(); }
+            catch { /* the listing failed this time: the rows keep what they show */ }
+            Refresh();
+        };
+        follow.Start();
+        _leave.Add(follow.Stop);
+
+        // ----- Its widget -----
+        IWidgetLook look = _s.LookOf(card);
+        bool meter = card == null || card.WireViewSerial.Length > 0;
+        Header(Loc.T("Panels"), first
+            ? Loc.T("Choose what the compact view shows. The expanded view shows every panel unless you choose otherwise below, and the header with total power is always visible.")
+            : Loc.T("Choose what the compact view shows. The expanded view shows every panel."));
+        if (meter) Toggle(Loc.T("Wires"), Loc.T("Current and voltage on each of the six wires"), () => look.ShowWires, v => look.ShowWires = v);
+        if (meter) Toggle(Loc.T("Temperatures"), Loc.T("Onboard in/out and the two external probes"), () => look.ShowTemps, v => look.ShowTemps = v);
+        Toggle(Loc.T("GPU"), Loc.T("NVIDIA GPU load, power and VRAM. GPU temperatures always show at the top when an NVIDIA GPU is present."),
+            () => look.ShowGpu, v => look.ShowGpu = v);
+        Toggle(Loc.T("Power graph"), Loc.T("Realtime line graph of total power draw"), () => look.ShowGraph, v => look.ShowGraph = v);
+        if (meter) Toggle(Loc.T("Faults"), Loc.T("Active and logged device faults"), () => look.ShowFaults, v => look.ShowFaults = v);
+        if (first)
+            Toggle(Loc.T("Use these choices in the expanded view too"), Loc.T("In a window or on a full screen. Fewer panels leave more room, so the rest is drawn larger."),
+                () => _s.ExpandedUsesPanelChoices, v => _s.ExpandedUsesPanelChoices = v);
+        if (!meter) Note(Loc.T("No WireView on this card: its widget shows the GPU only."));
+
+        Header(Loc.T("Top bar"), Loc.T("Shown in both views when an NVIDIA GPU is present."));
+        Toggle(Loc.T("GPU temperature at the top"), Loc.T("Gauge with the GPU (and memory) temperature next to the GPU name"), () => look.ShowGpuTemp, v => look.ShowGpuTemp = v);
+        // The FPS counter is the same on every widget: with several cards its switch is on the Window page.
+
+        Header(Loc.T("View"), null);
+        Segmented(Loc.T("Layout"), new[] { (Loc.T("Compact"), false), (Loc.T("Expanded"), true) },
+            () => card == null ? _s.Expanded : card.Expanded, v => { if (card == null) _s.Expanded = v; else card.Expanded = v; });
+        string expandedNote = Loc.T("Expanded adds per-wire watts and peaks, temperature maxima, GPU details, a taller graph with session stats, and a full fault table with recent events. Double-click the widget to switch.");
+        expandedNote += " " + Loc.T("The widget always starts compact."); // every card's
+        Note(first ? expandedNote + " " + Loc.T("A window or a full screen starts the way it was left.") : expandedNote);
+
+        Header(Loc.T("Power graph"), null);
+        Segmented(Loc.T("Time window"), new[] { (Loc.F("{0} min", 1), 60), (Loc.F("{0} min", 5), 300), (Loc.F("{0} min", 15), 900), (Loc.F("{0} h", 1), 3600) },
+            () => look.GraphWindowSeconds, v => look.GraphWindowSeconds = v);
+
+        Header(Loc.T("Floating widget"), null);
+        WidgetRows(look, first);
+    }
+
+    /// <summary>
+    /// The choices about one floating widget as a window: on top, opacity, text size, hover, pixel shift, dimming. With one
+    /// card they are on the Window page (around the hotkey, as always); with several, on each card's page.
+    /// </summary>
+    private void WidgetRows(IWidgetLook look, bool first, Action? afterTopmost = null)
+    {
+        Toggle(Loc.T("Always on top"), Loc.T("Off: behaves like a normal window and goes behind others when you click elsewhere"),
+            () => look.Topmost, v => look.Topmost = v);
+        afterTopmost?.Invoke();
+        string lose = Loc.T("At very low values the widget is easy to lose; it still responds to the mouse unless click-through is on.");
+        OpacityRow(Loc.T("Opacity"), () => look.Opacity, v => look.Opacity = v,
+            first ? Loc.T("Applies to the floating widget and to full screen, where the desktop shows through behind the panels. A window with a title bar is always solid.") + " " + lose : lose);
+        TextSizeRow(Loc.T("Text size"), () => look.TextScale, v => look.TextScale = v,
+            Loc.T("Makes the floating widget larger or smaller, with everything on it."));
+        Toggle(Loc.T("Opaque on hover"), Loc.T("Fade back to full opacity while the mouse is over the widget"),
+            () => look.OpaqueOnHover, v => look.OpaqueOnHover = v);
+        Toggle(Loc.T("Pixel shift"), Loc.T("Moves the widget by one pixel a minute, within a few pixels, so static text wears an OLED screen evenly"),
+            () => look.PixelShift, v => look.PixelShift = v);
+        Toggle(Loc.T("Dim when idle"), Loc.F("After {0} minutes with everything OK and the mouse elsewhere, the widget dims to spare OLED screens. Hovering or any warning brings it back. Works with dark themes.", Ui.IdleDimmer.Delay.TotalMinutes.ToString("0")),
+            () => look.DimWhenIdle, v => look.DimWhenIdle = v);
+    }
+
+    /// <summary>
+    /// "Copy look from" and a pill per other card: this card's widget takes that card's panels, top bar, text size, opacity
+    /// and so on. One pill sits at the right of the row; several go under it, where they have the room to wrap.
+    /// </summary>
+    private void CopyLookRow(Panel body, CardSettings? card, IReadOnlyList<Gpu.GpuInfo> gpus)
+    {
+        var others = new List<(string Title, CardSettings? Card)>();
+        if (card != null) others.Add((CardTitle(1, "", MainGpuOf(gpus), _s.WireViewSerial, gpus), null));
+        others.AddRange(_s.ExtraCards.Where(c => c != card).Select(c => (CardTitle(c, gpus), (CardSettings?)c)));
+        if (others.Count == 0) return;
+        bool beside = others.Count == 1;
+        var pills = new WrapPanel { Margin = new Thickness(0, beside ? 0 : 2, 0, 0) };
+        foreach (var (title, other) in others)
+        {
+            var pill = new Button { Content = title, Style = Res("PillButton"), Margin = beside ? new Thickness(0) : new Thickness(0, 4, 6, 0), Padding = new Thickness(14, 6, 14, 7) };
+            pill.Click += (_, _) =>
+            {
+                WidgetLook.Copy(_s.LookOf(other), _s.LookOf(card));
+                Changed();
+                ShowPage(_current);
+            };
+            pills.Children.Add(pill);
+        }
+        CardRow(body, Loc.T("Copy look from"),
+            Loc.T("This card's widget takes the other one's panels, top bar, text size, opacity and the other choices below. The layout and the position stay."),
+            beside ? pills : null);
+        if (!beside) body.Children.Add(pills);
+    }
+
+    /// <summary>The FPS counter and the screen whose game it follows: the same for every widget.</summary>
+    private void FpsRows()
+    {
         Toggle(Loc.T("FPS counter at the top"), Loc.T("Frames per second of the foreground game, measured by the background service"), () => _s.ShowFps, v => _s.ShowFps = v);
         var screens = Forms.Screen.AllScreens;
         if (screens.Length > 1)
@@ -183,14 +808,599 @@ public partial class SettingsWindow : Window
             Segmented(Loc.T("FPS of the game on"), options.ToArray(), () => _s.Monitor, v => _s.Monitor = v);
             Note(Loc.T("With a monitor selected, the counter follows the app with the largest window on that screen, whatever is in the foreground."));
         }
+    }
 
-        Header(Loc.T("View"), null);
-        Segmented(Loc.T("Layout"), new[] { (Loc.T("Compact"), false), (Loc.T("Expanded"), true) }, () => _s.Expanded, v => _s.Expanded = v);
-        Note(Loc.T("Expanded adds per-wire watts and peaks, temperature maxima, GPU details, a taller graph with session stats, and a full fault table with recent events. Double-click the widget to switch.") + " " + Loc.T("The widget always starts compact.") + " " + Loc.T("A window or a full screen starts the way it was left."));
+    private static bool SameId(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
-        Header(Loc.T("Power graph"), null);
-        Segmented(Loc.T("Time window"), new[] { (Loc.F("{0} min", 1), 60), (Loc.F("{0} min", 5), 300), (Loc.F("{0} min", 15), 900), (Loc.F("{0} h", 1), 3600) },
-            () => _s.GraphWindowSeconds, v => _s.GraphWindowSeconds = v);
+    /// <summary>
+    /// Whether another card has this meter: any of the other cards, and the main card too when <paramref name="card"/>
+    /// is one of the other cards (null for the main card).
+    /// </summary>
+    private bool MeterTaken(string serial, CardSettings? card) =>
+        serial.Length > 0
+        && ((card != null && SameId(serial, _s.WireViewSerial)) || _s.ExtraCards.Any(c => c != card && SameId(c.WireViewSerial, serial)));
+
+    /// <summary>The main card's GPU: the chosen one, else the one at the chosen index.</summary>
+    private string MainGpuOf(IReadOnlyList<Gpu.GpuInfo> gpus) =>
+        _s.GpuId.Length > 0 ? _s.GpuId : Gpu.GpuInfo.Choose(gpus, "", _s.GpuIndex)?.Uuid ?? "";
+
+    // Each Try* says whether the choice can be made (apply: false enables the option) and, with apply: true, makes it. The
+    // card pages offer a meter or GPU only where there is no swapping to do: a GPU is offered when no card has it, and a
+    // meter another card has goes through the page's warning row, whose pill calls the Try* with the same choice. The
+    // choices that would move a GPU between cards are refused here, so the pairing pill takes one only when it is free.
+    // A meter is still refused where the swap would leave the other card without a GPU and without a meter.
+
+    /// <summary>Card 1's GPU, kept by UUID. The pages offer only a GPU no card has: one another card has is refused.</summary>
+    private bool TryMainGpu(string v, IReadOnlyList<Gpu.GpuInfo> gpus, bool apply)
+    {
+        if (SameId(v, MainGpuOf(gpus))) return true;
+        if (gpus.All(g => !SameId(g.Uuid, v))) return false; // only a GPU that is there
+        if (_s.ExtraCards.Any(c => SameId(c.GpuId, v))) return false; // another card has it
+        if (apply) _s.GpuId = v;
+        return true;
+    }
+
+    /// <summary>
+    /// The main card's meter ("" = Any). One another card has: that card gets the main card's meter, or none when the main
+    /// card is on "Any" (refused when that card has no GPU either).
+    /// </summary>
+    private bool TryMainMeter(string v, bool apply)
+    {
+        if (SameId(v, _s.WireViewSerial)) return true;
+        var holder = v.Length > 0 ? _s.ExtraCards.FirstOrDefault(c => SameId(c.WireViewSerial, v)) : null;
+        if (holder != null && _s.WireViewSerial.Length == 0 && holder.GpuId.Length == 0) return false;
+        if (apply)
+        {
+            if (holder != null) holder.WireViewSerial = _s.WireViewSerial;
+            _s.WireViewSerial = v;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Another card's GPU ("" = none, only with a meter). The pages offer only "None" and a GPU no card has: one card 1 or
+    /// another card has is refused, so these pages never swap GPUs between cards.
+    /// </summary>
+    private bool TryCardGpu(CardSettings card, string v, IReadOnlyList<Gpu.GpuInfo> gpus, bool apply)
+    {
+        if (SameId(v, card.GpuId)) return true;
+        if (v.Length == 0)
+        {
+            if (card.WireViewSerial.Length == 0) return false;
+            if (apply) card.GpuId = "";
+            return true;
+        }
+        if (gpus.All(g => !SameId(g.Uuid, v))) return false; // only a GPU that is there
+        if (SameId(v, MainGpuOf(gpus))) return false; // card 1 has it
+        if (_s.ExtraCards.Any(c => c != card && SameId(c.GpuId, v))) return false; // another card has it
+        if (apply) card.GpuId = v;
+        return true;
+    }
+
+    /// <summary>
+    /// Another card's meter ("" = none, only with a GPU). The pages offer a meter another card has only after asking,
+    /// through the warning row's pill, which calls this: the main card then gets this card's meter, or "Any" when it has
+    /// none; another card gets it when this card has none (refused when that leaves that card with neither a GPU nor a meter).
+    /// </summary>
+    private bool TryCardMeter(CardSettings card, string v, bool apply)
+    {
+        if (SameId(v, card.WireViewSerial)) return true;
+        if (v.Length == 0)
+        {
+            if (card.GpuId.Length == 0) return false;
+            if (apply) card.WireViewSerial = "";
+            return true;
+        }
+        if (SameId(v, _s.WireViewSerial))
+        {
+            if (apply)
+            {
+                _s.WireViewSerial = card.WireViewSerial;
+                card.WireViewSerial = v;
+            }
+            return true;
+        }
+        var other = _s.ExtraCards.FirstOrDefault(c => c != card && SameId(c.WireViewSerial, v));
+        if (other != null && card.WireViewSerial.Length == 0 && other.GpuId.Length == 0) return false;
+        if (apply)
+        {
+            if (other != null) other.WireViewSerial = card.WireViewSerial;
+            card.WireViewSerial = v;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// A row of choices. A click that <paramref name="set"/> refuses changes nothing: the previous choice stays checked.
+    /// The returned action checks the chosen one again and enables only the choices <paramref name="enabled"/> allows.
+    /// </summary>
+    private (WrapPanel Row, Action Update) Choices((string Text, string Value)[] options, Func<string> get, Func<string, bool> set,
+        Func<string, bool> enabled, Action refresh)
+    {
+        var row = new WrapPanel();
+        string group = Guid.NewGuid().ToString();
+        var buttons = new List<(RadioButton Button, string Value)>();
+        foreach (var (text, value) in options)
+        {
+            var rb = new RadioButton { Content = text, GroupName = group, Style = Res("Segment"), IsChecked = SameId(get(), value) };
+            rb.Click += (_, _) =>
+            {
+                if (!SameId(get(), value) && set(value)) Changed();
+                refresh();
+            };
+            buttons.Add((rb, value));
+            row.Children.Add(rb);
+        }
+        void Update()
+        {
+            foreach (var (rb, value) in buttons)
+            {
+                rb.IsEnabled = enabled(value);
+                bool on = SameId(get(), value);
+                if (rb.IsChecked != on) rb.IsChecked = on;
+            }
+        }
+        Update();
+        return (row, Update);
+    }
+
+    /// <summary>The meter card 1 has: its saved one, else, on "Any", the one it is using now ("" when none).</summary>
+    private string MainMeter() => _s.WireViewSerial.Length > 0 ? _s.WireViewSerial : _host.MainMeterInUse;
+
+    /// <summary>
+    /// The number of the other card that has this meter, 0 when none has: another extra card by its saved serial, card 1
+    /// by its saved serial or, on "Any", by the meter it is using now. <paramref name="card"/> is the card asking (null for card 1).
+    /// </summary>
+    private int MeterHolder(string serial, CardSettings? card)
+    {
+        if (serial.Length == 0 || (card != null && SameId(card.WireViewSerial, serial))) return 0;
+        for (int i = 0; i < _s.ExtraCards.Count; i++)
+            if (_s.ExtraCards[i] != card && SameId(_s.ExtraCards[i].WireViewSerial, serial)) return i + 2;
+        return card != null && SameId(MainMeter(), serial) ? 1 : 0;
+    }
+
+    private string HolderTitle(int number, IReadOnlyList<Gpu.GpuInfo> gpus) =>
+        number == 1 ? CardTitle(1, "", MainGpuOf(gpus), _s.WireViewSerial, gpus) : CardTitle(_s.ExtraCards[number - 2], gpus);
+
+    private static string MeterLabel(string serial) => "WireView …" + (serial.Length > 4 ? serial[^4..] : serial);
+
+    /// <summary>
+    /// The GPU label for the pairing note: the suggested meter seems to be on a present GPU other than the one of the card
+    /// holding it (another card that has it, else card 1 when it has it or is on "Any"). Null when there is nothing to suggest.
+    /// </summary>
+    private string? PairingGpu(IReadOnlyList<Gpu.GpuInfo> gpus)
+    {
+        if (_host.PairingSuggestion is not { } p || p.Serial.Length == 0 || p.GpuUuid.Length == 0) return null;
+        var gpu = gpus.FirstOrDefault(g => SameId(g.Uuid, p.GpuUuid));
+        if (gpu == null) return null;
+        var holder = _s.ExtraCards.FirstOrDefault(c => SameId(c.WireViewSerial, p.Serial));
+        string holderGpu = holder != null ? holder.GpuId
+            : _s.WireViewSerial.Length == 0 || SameId(_s.WireViewSerial, p.Serial) ? MainGpuOf(gpus) : "";
+        return SameId(holderGpu, p.GpuUuid) ? null : gpu.Label;
+    }
+
+    /// <summary>
+    /// Pairs the suggested meter with its GPU through the swaps: the card with that GPU takes the meter; when no card has the
+    /// GPU, the card holding the meter takes the GPU. apply: false only says whether it can be done.
+    /// </summary>
+    private bool Pair(IReadOnlyList<Gpu.GpuInfo> gpus, bool apply)
+    {
+        if (_host.PairingSuggestion is not { } p || p.Serial.Length == 0 || p.GpuUuid.Length == 0) return false;
+        if (SameId(MainGpuOf(gpus), p.GpuUuid)) return TryMainMeter(p.Serial, apply);
+        var target = _s.ExtraCards.FirstOrDefault(c => SameId(c.GpuId, p.GpuUuid));
+        if (target != null) return TryCardMeter(target, p.Serial, apply);
+        var holder = _s.ExtraCards.FirstOrDefault(c => SameId(c.WireViewSerial, p.Serial));
+        if (holder != null) return TryCardGpu(holder, p.GpuUuid, gpus, apply);
+        if (_s.WireViewSerial.Length == 0 || SameId(_s.WireViewSerial, p.Serial)) return TryMainGpu(p.GpuUuid, gpus, apply);
+        return false;
+    }
+
+    /// <summary>"Card 2 · 5080": the number, then the name, else the GPU's name, else the meter.</summary>
+    private static string CardTitle(int number, string name, string gpuId, string serial, IReadOnlyList<Gpu.GpuInfo> gpus)
+    {
+        string label = name.Length > 0 ? name : DefaultLabel(gpuId, serial, gpus);
+        string title = Loc.F("Card {0}", number);
+        return label.Length > 0 ? title + " · " + label : title;
+    }
+
+    /// <summary>What a card without a name is called: its GPU when that is present, else its meter, else nothing.</summary>
+    private static string DefaultLabel(string gpuId, string serial, IReadOnlyList<Gpu.GpuInfo> gpus)
+    {
+        var gpu = gpuId.Length > 0 ? gpus.FirstOrDefault(g => SameId(g.Uuid, gpuId)) : null;
+        return gpu != null ? ShortName(gpu) : serial.Length > 0 ? MeterLabel(serial) : "";
+    }
+
+    /// <summary>"RTX 5090": a GPU as the cards' titles name it.</summary>
+    private static string ShortName(Gpu.GpuInfo gpu) => gpu.Name.Replace("NVIDIA ", "").Replace("GeForce ", "");
+
+    private string CardTitle(CardSettings card, IReadOnlyList<Gpu.GpuInfo> gpus) =>
+        CardTitle(_s.ExtraCards.IndexOf(card) + 2, card.Name, card.GpuId, card.WireViewSerial, gpus);
+
+    /// <summary>A card's box: the body, and the head the title goes in (last, so it fills what the head leaves).</summary>
+    private static (Border Border, StackPanel Body, DockPanel Head, TextBlock Title) CardBox()
+    {
+        var title = new TextBlock { FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        var body = new StackPanel();
+        var border = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 8, 12, 10), Margin = new Thickness(0, 10, 0, 0), Child = body };
+        border.SetResourceReference(Border.BackgroundProperty, "HoverBrush");
+        var head = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+        body.Children.Add(head);
+        return (border, body, head, title);
+    }
+
+    private static void CardNote(Panel body, string text)
+    {
+        var t = new TextBlock { Text = text, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
+        t.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+        body.Children.Add(t);
+    }
+
+    /// <summary>A row's words, as on the other pages: the title, and under it what it means.</summary>
+    private static (StackPanel Text, TextBlock Description) CardText(string title, string? description)
+    {
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(new TextBlock { Text = title, FontSize = 13, TextWrapping = TextWrapping.Wrap });
+        var d = new TextBlock { Text = description ?? "", FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0), Visibility = description == null ? Visibility.Collapsed : Visibility.Visible };
+        d.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+        text.Children.Add(d);
+        return (text, d);
+    }
+
+    /// <summary>A row of a card's box: its words at the left, a value or a control at the right, 10 px under the row before it.</summary>
+    private static DockPanel CardRow(Panel body, string title, string? description, FrameworkElement? right)
+    {
+        var row = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
+        if (right != null)
+        {
+            right.VerticalAlignment = VerticalAlignment.Center;
+            right.Margin = new Thickness(12, 0, 0, 0);
+            DockPanel.SetDock(right, Dock.Right);
+            row.Children.Add(right);
+        }
+        row.Children.Add(CardText(title, description).Text);
+        body.Children.Add(row);
+        return row;
+    }
+
+    /// <summary>
+    /// The value at the right of a hardware row: text, with a small dot before it when there is a state to show. The
+    /// returned action sets the text, the dot's brush (null = no dot) and the text's brush.
+    /// </summary>
+    private static (StackPanel Panel, Action<string, string?, string> Set) CardValue()
+    {
+        var dot = new Ellipse { Width = 8, Height = 8, Margin = new Thickness(0, 1, 7, 0), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+        var text = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        var panel = new StackPanel { Orientation = Orientation.Horizontal };
+        panel.Children.Add(dot);
+        panel.Children.Add(text);
+        string? dotNow = "", textNow = null;
+        void Set(string value, string? dotBrush, string textBrush)
+        {
+            if (text.Text != value) text.Text = value;
+            if (textNow != textBrush) text.SetResourceReference(TextBlock.ForegroundProperty, textNow = textBrush);
+            if (dotNow == dotBrush) return;
+            dotNow = dotBrush;
+            dot.Visibility = dotBrush == null ? Visibility.Collapsed : Visibility.Visible;
+            if (dotBrush != null) dot.SetResourceReference(Shape.FillProperty, dotBrush);
+        }
+        return (panel, Set);
+    }
+
+    /// <summary>A thin line between the hardware rows and the rows about the card and its widget.</summary>
+    private static void CardDivider(Panel body)
+    {
+        // 8 px above; the next row brings 10 px of its own, so 8 px below as well.
+        var line = new Border { Height = 1, Margin = new Thickness(0, 8, 0, -2), SnapsToDevicePixels = true };
+        line.SetResourceReference(Border.BackgroundProperty, "PanelBorderBrush");
+        body.Children.Add(line);
+    }
+
+    /// <summary>
+    /// The GPU row of a card's box (<paramref name="card"/> null = card 1): "GPU" and, at the right, which one it is, "Not
+    /// present" (its saved GPU is not there) or "None". Where there is a choice to make (no GPU, or one that is not present,
+    /// and two or more of: "None" for a card with a meter, the present GPUs no card has, the saved one that is not
+    /// present) the choices go under the row in place of a value.
+    /// </summary>
+    private Action GpuRow(Panel body, CardSettings? card, Action rebuild, IReadOnlyList<Gpu.GpuInfo> gpus)
+    {
+        string mine = card == null ? MainGpuOf(gpus) : card.GpuId;
+        var (value, setValue) = CardValue();
+        if (mine.Length > 0 && gpus.FirstOrDefault(g => SameId(g.Uuid, mine)) is { } present)
+        {
+            setValue(ShortName(present), null, "TextPrimary");
+            CardRow(body, Loc.T("GPU"), null, value);
+            return () => { };
+        }
+        string main = MainGpuOf(gpus);
+        var options = new List<(string Text, string Value)>();
+        if (card != null && card.WireViewSerial.Length > 0) options.Add((Loc.T("None"), ""));
+        options.AddRange(gpus.Where(g => !SameId(g.Uuid, main) && _s.ExtraCards.All(c => !SameId(c.GpuId, g.Uuid))).Select(g => (g.Label, g.Uuid)));
+        if (mine.Length > 0) options.Add((Loc.T("Chosen GPU, not present"), mine));
+        if (options.Count < 2)
+        {
+            if (mine.Length > 0) setValue(Loc.T("Not present"), null, "WarnBrush");
+            else setValue(Loc.T("None"), null, "TextPrimary");
+            CardRow(body, Loc.T("GPU"), null, value);
+            return () => { };
+        }
+        CardRow(body, Loc.T("GPU"), null, null);
+        var (row, update) = card == null
+            ? Choices(options.ToArray(), () => MainGpuOf(gpus), v => TryMainGpu(v, gpus, apply: true), v => TryMainGpu(v, gpus, apply: false), rebuild)
+            : Choices(options.ToArray(), () => card.GpuId, v => TryCardGpu(card, v, gpus, apply: true), v => TryCardGpu(card, v, gpus, apply: false), rebuild);
+        row.Margin = new Thickness(0, 6, 0, 0);
+        body.Children.Add(row);
+        return update;
+    }
+
+    /// <summary>
+    /// The WireView part of a card's box (<paramref name="card"/> null = card 1): "WireView" and, at the right, the meter
+    /// the card has, with a dot (green while a card is reading it, grey otherwise; "· not plugged in" when it is not
+    /// there), or "None". The one meter there is, on another card: "On {card}" and "Move it here" (or why it cannot move).
+    /// The chips go under the row only where there is a choice: two or more meters (the plugged-in ones and the saved
+    /// one that is not), or a saved one that is not plugged in. A meter another card has is never taken at once: its
+    /// chip opens the warning row, and "Move it here" there makes the swap.
+    /// </summary>
+    private Action MeterRows(Panel body, CardSettings? card, Action rebuild, IReadOnlyList<Gpu.GpuInfo> gpus, IReadOnlyList<Platform.UsbSerialPort> meters)
+    {
+        string Mine() => card == null ? _s.WireViewSerial : card.WireViewSerial;
+        bool Set(string v, bool apply) => card == null ? TryMainMeter(v, apply) : TryCardMeter(card, v, apply);
+        // The listing as it is now (the card page reads it again every 2 s), not the one the rows were built from.
+        bool Present(string v) => _meters.Any(m => SameId(m.Serial, v));
+        // What moving the meter here does to the card that has it; null when that card would be left with nothing to watch.
+        string? Effect(string v, int holder)
+        {
+            if (!Set(v, apply: false)) return null;
+            string who = HolderTitle(holder, gpus), had = Mine();
+            // Card 1 takes this card's meter only when the one asked for is its saved one; on "Any" it just looks again.
+            if (had.Length > 0 && (holder != 1 || SameId(_s.WireViewSerial, v))) return Loc.F("{0} gets {1}.", who, MeterLabel(had));
+            return holder == 1 ? Loc.F("{0} looks for another WireView.", who) : Loc.F("{0} keeps only its GPU.", who);
+        }
+        string Refused(string v, int holder) =>
+            Loc.F("{0} is all that {1} watches: remove that card first, or give it a GPU.", MeterLabel(v), HolderTitle(holder, gpus));
+
+        // The fact at the right: the meter this card has (card 1 on "Any": the one it is reading), and whether it is being read.
+        var (value, setValue) = CardValue();
+        void ShowValue()
+        {
+            string has = card == null ? MainMeter() : Mine();
+            if (has.Length == 0) setValue(Loc.T("None"), null, "TextPrimary");
+            else if (_host.MeterConnected(has)) setValue(MeterLabel(has), "OkBrush", "TextPrimary");
+            else if (Present(has)) setValue(MeterLabel(has), "IdleBrush", "TextPrimary");
+            else setValue(Loc.F("{0} · not plugged in", MeterLabel(has)), "IdleBrush", "TextPrimary");
+        }
+
+        string mine = Mine();
+        bool absent = mine.Length > 0 && !Present(mine);
+        string only = meters.Count == 1 ? meters[0].Serial : "";
+        bool own = only.Length > 0 && SameId(card == null ? MainMeter() : mine, only);
+        // One meter that no card has is still offered to a card other than card 1, which could not get it otherwise.
+        bool free = card != null && only.Length > 0 && !own && MeterHolder(only, card) == 0;
+        if (meters.Count + (absent ? 1 : 0) < 2 && !absent && !free)
+        {
+            int holder = only.Length > 0 && !own ? MeterHolder(only, card) : 0;
+            if (holder == 0)
+            {
+                // No meter at all, this card's own, or (card 1 on "Any") one it is not reading yet.
+                ShowValue();
+                CardRow(body, Loc.T("WireView"), null, value);
+                return ShowValue;
+            }
+            // The one meter is on another card: where it is, and what moving it here does (or why it cannot move).
+            string? effect = Effect(only, holder);
+            setValue(Loc.F("On {0}", HolderTitle(holder, gpus)), null, "TextPrimary");
+            value.HorizontalAlignment = HorizontalAlignment.Right;
+            var right = new StackPanel();
+            right.Children.Add(value);
+            if (effect != null)
+            {
+                var here = new Button { Content = Loc.T("Move it here"), Style = Res("PillButton"), HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 6, 0, 0), Padding = new Thickness(14, 6, 14, 7) };
+                here.Click += (_, _) =>
+                {
+                    if (Set(only, apply: true)) Changed();
+                    rebuild();
+                };
+                right.Children.Add(here);
+            }
+            CardRow(body, Loc.T("WireView"), effect == null ? Refused(only, holder) : MeterLabel(only) + ". " + effect, right);
+            return () => { };
+        }
+
+        ShowValue();
+        CardRow(body, Loc.T("WireView"), null, value);
+        var values = new List<string> { "" };
+        values.AddRange(meters.Select(m => m.Serial));
+        if (absent) values.Add(mine);
+        string Text(string v)
+        {
+            if (v.Length == 0) return card == null ? Loc.T("Any") : Loc.T("None");
+            if (!Present(v)) return MeterLabel(v) + " " + Loc.T("(not present)");
+            int holder = MeterHolder(v, card);
+            return holder > 0 ? MeterLabel(v) + " · " + Loc.F("Card {0}", holder) : MeterLabel(v);
+        }
+
+        // The warning: hidden until a meter another card has is clicked.
+        var warnText = new TextBlock { FontSize = 11.5, TextWrapping = TextWrapping.Wrap };
+        warnText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+        var move = new Button { Content = Loc.T("Move it here"), Style = Res("PillButton"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 6, 0), Padding = new Thickness(14, 6, 14, 7) };
+        var cancel = new Button { Content = Loc.T("Cancel"), Style = Res("PillButton"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0), Padding = new Thickness(14, 6, 14, 7) };
+        var pills = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        pills.Children.Add(move);
+        pills.Children.Add(cancel);
+        DockPanel.SetDock(pills, Dock.Bottom);
+        var warn = new DockPanel { Margin = new Thickness(0, 6, 0, 2), Visibility = Visibility.Collapsed };
+        warn.Children.Add(pills);
+        warn.Children.Add(warnText);
+        string pending = "";
+
+        var chips = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+        string group = Guid.NewGuid().ToString();
+        var buttons = new List<(RadioButton Button, string Value)>();
+        void Update()
+        {
+            string now = Mine();
+            foreach (var (rb, v) in buttons)
+            {
+                string text = Text(v);
+                if (!Equals(rb.Content, text)) rb.Content = text;
+                // A meter another card has is never greyed out: its click asks first, and says why when it cannot move.
+                rb.IsEnabled = SameId(now, v) || MeterHolder(v, card) > 0 || Set(v, apply: false);
+                bool on = SameId(now, v);
+                if (rb.IsChecked != on) rb.IsChecked = on;
+            }
+            if (warn.Visibility == Visibility.Visible && MeterHolder(pending, card) == 0) warn.Visibility = Visibility.Collapsed; // no longer another card's
+            ShowValue();
+        }
+        foreach (string each in values)
+        {
+            string v = each;
+            var rb = new RadioButton { Content = Text(v), GroupName = group, Style = Res("Segment"), IsChecked = SameId(Mine(), v) };
+            rb.Click += (_, _) =>
+            {
+                warn.Visibility = Visibility.Collapsed;
+                int holder = MeterHolder(v, card);
+                if (holder > 0 && !SameId(Mine(), v))
+                {
+                    // Nothing changes yet: the choice so far stays checked, and the warning asks.
+                    pending = v;
+                    string? effect = Effect(v, holder);
+                    warnText.Text = effect == null ? Refused(v, holder)
+                        : Loc.F("{0} is on {1}. Move it here?", MeterLabel(v), HolderTitle(holder, gpus)) + " " + effect;
+                    move.Visibility = effect != null ? Visibility.Visible : Visibility.Collapsed;
+                    warn.Visibility = Visibility.Visible;
+                    Update();
+                    return;
+                }
+                if (!SameId(Mine(), v) && Set(v, apply: true)) Changed();
+                rebuild();
+            };
+            buttons.Add((rb, v));
+            chips.Children.Add(rb);
+        }
+        move.Click += (_, _) =>
+        {
+            if (Set(pending, apply: true)) Changed();
+            rebuild();
+        };
+        cancel.Click += (_, _) => warn.Visibility = Visibility.Collapsed;
+        body.Children.Add(chips);
+        body.Children.Add(warn);
+        if (card == null) CardNote(body, Loc.T("Listed by USB ID: another board that shares it can appear here."));
+        Update();
+        return Update;
+    }
+
+    /// <summary>
+    /// Card 1: the settings' own GPU and meter ("Any" = whichever meter no other card has). No name, no Remove, and no
+    /// "Show widget": its widget is shown and hidden as always. Rows: GPU, WireView, then (with other cards) "Copy look from".
+    /// </summary>
+    private Border FirstCardEditor(Action rebuild, List<Action> updates, IReadOnlyList<Gpu.GpuInfo> gpus, IReadOnlyList<Platform.UsbSerialPort> meters)
+    {
+        var (border, body, head, title) = CardBox();
+        string Title() => CardTitle(1, "", MainGpuOf(gpus), _s.WireViewSerial, gpus);
+        title.Text = Title();
+        head.Children.Add(title);
+
+        Action gpuUpdate = GpuRow(body, null, rebuild, gpus);
+        Action meterUpdate = MeterRows(body, null, rebuild, gpus, meters);
+        Action showUpdate = () => { };
+        if (_s.ExtraCards.Count > 0)
+        {
+            CardDivider(body);
+            // Card 1's widget alone: the other cards' widgets stay. A view chosen under "Show as" switches it back on.
+            // At least one widget is always on: while no other card shows one, this is on and cannot be switched off.
+            var (showText, showNote) = CardText(Loc.T("Show widget"), "");
+            var show = Switch(_s.MainWidgetShows, showText);
+            show.Margin = new Thickness(0, 10, 0, 0);
+            show.Click += (_, _) => { _s.MainWidgetShown = show.IsChecked == true; Changed(); };
+            body.Children.Add(show);
+            showUpdate = () =>
+            {
+                bool only = !_s.ExtraCards.Any(c => c.Shows);
+                bool on = _s.MainWidgetShows;
+                if (show.IsChecked != on) show.IsChecked = on;
+                if (show.IsEnabled == only) show.IsEnabled = !only;
+                string note = only
+                    ? Loc.T("Turn on another card's widget first.")
+                    : Loc.T("Card 1's floating widget, window or full screen. Choosing a view under \"Show as\" in the menu turns it back on.");
+                if (showNote.Text != note) showNote.Text = note;
+            };
+            showUpdate();
+            CopyLookRow(body, null, gpus);
+        }
+
+        updates.Add(() => { gpuUpdate(); meterUpdate(); title.Text = Title(); showUpdate(); });
+        return border;
+    }
+
+    /// <summary>Another card. Rows: GPU, WireView, a line, then Name, Show widget and "Copy look from".</summary>
+    private Border CardEditor(CardSettings card, Action rebuild, List<Action> updates, IReadOnlyList<Gpu.GpuInfo> gpus,
+        IReadOnlyList<Platform.UsbSerialPort> meters)
+    {
+        var (border, body, head, title) = CardBox();
+        title.Text = CardTitle(card, gpus);
+        Action? commit = null;
+
+        var remove = new Button { Content = Loc.T("Remove"), Style = Res("PillButton"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(14, 6, 14, 7) };
+        remove.Click += (_, _) =>
+        {
+            if (commit != null) _pendingCommits.Remove(commit);
+            _s.ExtraCards.Remove(card);
+            Changed();
+            ShowPage(_current); // the card is gone: card 1's page, or "Panels" when it was the last one
+        };
+        DockPanel.SetDock(remove, Dock.Right);
+        // Only a card whose GPU is not in this PC (it has none, or its saved one is not listed) can be removed: one
+        // whose GPU is there stays, and "Show widget" below is how its widget is hidden.
+        if (card.GpuId.Length == 0 || gpus.All(g => !SameId(g.Uuid, card.GpuId))) head.Children.Add(remove);
+        head.Children.Add(title);
+
+        // What the card is, first.
+        Action gpuUpdate = GpuRow(body, card, rebuild, gpus);
+        Action meterUpdate = MeterRows(body, card, rebuild, gpus, meters);
+        CardDivider(body);
+
+        // Its name: empty, the box shows what the card is called without one.
+        var name = new TextBox { Text = card.Name, Style = Res("Field"), Width = 160, MaxLength = CardSettings.MaxNameLength };
+        var hint = new TextBlock { FontSize = 12, Margin = new Thickness(10, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false, TextTrimming = TextTrimming.CharacterEllipsis };
+        hint.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
+        void ShowHint()
+        {
+            // The label the title uses for a card without a name: its GPU, else its meter.
+            hint.Text = DefaultLabel(card.GpuId, card.WireViewSerial, gpus);
+            hint.Visibility = name.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        name.TextChanged += (_, _) => ShowHint();
+        ShowHint();
+        void CommitName()
+        {
+            string text = name.Text.Trim();
+            if (text == card.Name) return;
+            card.Name = text;
+            title.Text = CardTitle(card, gpus);
+            Changed(); // the page's title and the navigation follow (SyncFromSettings)
+        }
+        name.LostFocus += (_, _) => CommitName();
+        name.KeyDown += (_, e) => { if (e.Key == Key.Enter) CommitName(); };
+        commit = CommitName;
+        _pendingCommits.Add(commit);
+        CardRow(body, Loc.T("Name"), Loc.T("Shown in Settings, alerts and the tray menu"), new Grid { Children = { name, hint } });
+
+        // Its own widget: on by default with a meter (Shows); a click sets the choice for good.
+        var show = Switch(card.Shows, CardText(Loc.T("Show widget"), Loc.T("Its own floating widget, placed and expanded on its own.")).Text);
+        show.Margin = new Thickness(0, 10, 0, 0);
+        show.Click += (_, _) => { card.Show = show.IsChecked == true; Changed(); };
+        body.Children.Add(show);
+        CopyLookRow(body, card, gpus);
+
+        updates.Add(() =>
+        {
+            gpuUpdate();
+            meterUpdate();
+            title.Text = CardTitle(card, gpus);
+            ShowHint();
+            if (show.IsChecked != card.Shows) show.IsChecked = card.Shows;
+        });
+        return border;
     }
 
     private void BuildThemePage()
@@ -482,29 +1692,31 @@ public partial class SettingsWindow : Window
         Note(Loc.T("Window is an ordinary window: resize it, maximize it or snap it to a side of the screen, and the panels rearrange and scale to fit. Full screen fills one screen, for a sensor panel or a spare monitor. F11 switches full screen on and off and Esc leaves it. Panels and Layout choose what is shown.") + " " +
              Loc.T("Lock (click-through) applies to the floating widget only."));
 
+        if (_cardsMode)
+        {
+            // The FPS counter is on every card's widget: with a page per card, its choices are here.
+            Header(Loc.T("Top bar"), Loc.T("Shown in both views when an NVIDIA GPU is present."));
+            FpsRows();
+        }
+
         Header(Loc.T("Window"), null);
-        Toggle(Loc.T("Always on top"), Loc.T("Off: behaves like a normal window and goes behind others when you click elsewhere"),
-            () => _s.Topmost, v => _s.Topmost = v);
-        HotkeyRow();
-        Toggle(Loc.T("Lock (click-through)"), Loc.T("Clicks pass through the widget. Unlock from the tray menu."),
-            () => _s.ClickThrough, v => _s.ClickThrough = v);
-        OpacityRow(Loc.T("Opacity"), () => _s.Opacity, v => _s.Opacity = v,
-            Loc.T("Applies to the floating widget and to full screen, where the desktop shows through behind the panels. A window with a title bar is always solid.") + " " +
-            Loc.T("At very low values the widget is easy to lose; it still responds to the mouse unless click-through is on."));
-        TextSizeRow(Loc.T("Text size"), () => _s.TextScale, v => _s.TextScale = v,
-            Loc.T("Makes the floating widget larger or smaller, with everything on it."));
-        Toggle(Loc.T("Opaque on hover"), Loc.T("Fade back to full opacity while the mouse is over the widget"),
-            () => _s.OpaqueOnHover, v => _s.OpaqueOnHover = v);
-        Toggle(Loc.T("Pixel shift"), Loc.T("Moves the widget by one pixel a minute, within a few pixels, so static text wears an OLED screen evenly"),
-            () => _s.PixelShift, v => _s.PixelShift = v);
-        Toggle(Loc.T("Dim when idle"), Loc.F("After {0} minutes with everything OK and the mouse elsewhere, the widget dims to spare OLED screens. Hovering or any warning brings it back. Works with dark themes.", Ui.IdleDimmer.Delay.TotalMinutes.ToString("0")),
-            () => _s.DimWhenIdle, v => _s.DimWhenIdle = v);
+        void HotkeyAndLock()
+        {
+            HotkeyRow();
+            Toggle(Loc.T("Lock (click-through)"), Loc.T("Clicks pass through the widget. Unlock from the tray menu."),
+                () => _s.ClickThrough, v => _s.ClickThrough = v);
+        }
+        // With several cards, each card's page has its widget's choices (on top, opacity, text size, ...).
+        if (_cardsMode) HotkeyAndLock();
+        else WidgetRows(_s, first: true, afterTopmost: HotkeyAndLock);
         Segmented(Loc.T("Refresh rate"), new[] { (Loc.F("{0} s", 0.5.ToString(CultureInfo.CurrentCulture)), 500), (Loc.F("{0} s", 1), 1000), (Loc.F("{0} s", 2), 2000) },
             () => _s.PollMs, v => _s.PollMs = v);
 
         var startup = new CheckBox { Style = Res("Switch"), IsChecked = _host.StartupEnabled, Content = Labelled(Loc.T("Start with Windows"), null) };
         startup.Click += (_, _) => { _host.StartupEnabled = startup.IsChecked == true; startup.IsChecked = _host.StartupEnabled; };
         Page.Children.Add(startup);
+
+        OverlaySection();
 
         Header(Loc.T("Background monitoring"), null);
         bool installed = _host.ServiceInstalled;
@@ -562,6 +1774,73 @@ public partial class SettingsWindow : Window
         allow.Click += (_, _) => { _s.AllowClearFaults = allow.IsChecked == true; Changed(); };
         Page.Children.Add(accept);
         Page.Children.Add(allow);
+    }
+
+    /// <summary>
+    /// The in-game overlay through RivaTuner Statistics Server (Beta): what it is, whether RivaTuner is there (looked up
+    /// again every 2 s while the page is shown), the switch, and what to show while it is on.
+    /// </summary>
+    private void OverlaySection()
+    {
+        Header(Loc.T("In-game overlay"), null, badge: Loc.T("Beta"));
+        Note(Loc.T("Shows AmpTray's readings, alerts and the shutdown countdown inside games, also in exclusive fullscreen, through RivaTuner Statistics Server (RTSS). AmpTray does not include RTSS."), bottom: 6);
+
+        var status = new TextBlock { FontSize = 12.5, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+        var action = new Button { Style = Res("PillButton"), Padding = new Thickness(14, 6, 14, 7), VerticalAlignment = VerticalAlignment.Center };
+        var row = new DockPanel { Margin = new Thickness(0, 2, 0, 4), MinHeight = 30, LastChildFill = true };
+        DockPanel.SetDock(action, Dock.Right);
+        row.Children.Add(action);
+        row.Children.Add(status);
+        Page.Children.Add(row);
+        var hint = new TextBlock { Text = Loc.T("or run: winget install Guru3D.RTSS"), FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4) };
+        hint.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+        Page.Children.Add(hint);
+
+        bool installed = false;
+        void Refresh()
+        {
+            var state = _host.OverlayState;
+            // The registry is read only while RivaTuner is not running.
+            installed = state == Overlay.RtssState.NotRunning && Platform.RtssInstall.Find() != null;
+            status.Text = state switch
+            {
+                Overlay.RtssState.NotRunning => installed ? Loc.T("RivaTuner is installed but not running") : Loc.T("RivaTuner was not found"),
+                Overlay.RtssState.TooOld => Loc.T("RivaTuner is too old: version 2.0 or newer is needed"),
+                Overlay.RtssState.NoSlot => Loc.T("RivaTuner is running, but other programs use all of its overlay slots"),
+                _ => Loc.T("RivaTuner is running"),
+            };
+            bool missing = state == Overlay.RtssState.NotRunning;
+            action.Content = installed ? Loc.T("Start RivaTuner") : Loc.T("Get RivaTuner");
+            action.Visibility = missing ? Visibility.Visible : Visibility.Collapsed;
+            hint.Visibility = missing && !installed ? Visibility.Visible : Visibility.Collapsed;
+        }
+        action.Click += (_, _) =>
+        {
+            if (installed) Platform.RtssInstall.Start();
+            else Open(Platform.RtssInstall.DownloadUrl);
+        };
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        timer.Tick += (_, _) => Refresh();
+        timer.Start();
+        _leave.Add(timer.Stop);
+        Refresh();
+
+        int from = Page.Children.Count, choices = 0;
+        void ShowChoices()
+        {
+            // Everything after the switch: only while the overlay is on.
+            for (int i = from + 1; i < from + 1 + choices; i++)
+                Page.Children[i].Visibility = _s.OverlayEnabled ? Visibility.Visible : Visibility.Collapsed;
+        }
+        Toggle(Loc.T("Show in games"), Loc.T("Alerts and the shutdown countdown are always shown while this is on."),
+            () => _s.OverlayEnabled, v => { _s.OverlayEnabled = v; ShowChoices(); });
+        Segmented(Loc.T("Wire current"), new[] { (Loc.T("Highest"), Settings.OverlayWiresMax), (Loc.T("All six"), Settings.OverlayWiresAll) },
+            () => _s.OverlayWires, v => _s.OverlayWires = v);
+        Toggle(Loc.T("Hottest WireView temperature"), null, () => _s.OverlayTemp, v => _s.OverlayTemp = v);
+        Toggle(Loc.T("GPU temperature"), null, () => _s.OverlayGpuTemp, v => _s.OverlayGpuTemp = v);
+        choices = Page.Children.Count - from - 1;
+        _syncs.Add(ShowChoices);
+        ShowChoices();
     }
 
     // ===== Logs page =====
@@ -633,6 +1912,10 @@ public partial class SettingsWindow : Window
         ScrollViewer.SetHorizontalScrollBarVisibility(_logList, ScrollBarVisibility.Disabled);
         VirtualizingPanel.SetIsVirtualizing(_logList, true);
         VirtualizingPanel.SetVirtualizationMode(_logList, VirtualizationMode.Recycling);
+        // Subpixel text, as on the rest of the window (see WindowFrame in the XAML): the list's own scroll viewer drops the
+        // page's hint, so it is given again here and on every row (LogItemStyle). All that is under the rows (nothing of
+        // their own, the frame's faint tint) is painted on the window's opaque background.
+        RenderOptions.SetClearTypeHint(_logList, ClearTypeHint.Enabled);
         _logList.Loaded += (_, _) =>
         {
             _logScroll = FindScrollViewer(_logList);
@@ -846,6 +2129,7 @@ public partial class SettingsWindow : Window
         var style = new Style(typeof(ListBoxItem));
         style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(4, 2, 4, 2)));
         style.Setters.Add(new Setter(UIElement.FocusableProperty, false));
+        style.Setters.Add(new Setter(RenderOptions.ClearTypeHintProperty, ClearTypeHint.Enabled)); // inside the list's scroll viewer, where the hint has to be
         var template = new ControlTemplate(typeof(ListBoxItem));
         var border = new FrameworkElementFactory(typeof(Border));
         border.SetValue(Border.BackgroundProperty, Brushes.Transparent);
@@ -854,6 +2138,29 @@ public partial class SettingsWindow : Window
         template.VisualTree = border;
         style.Setters.Add(new Setter(Control.TemplateProperty, template));
         return style;
+    }
+
+    /// <summary>
+    /// A text box of this window (they all have the "Field" style) is on screen: its text is drawn by a view inside the
+    /// box's own scroll viewer, which the window's subpixel-text hint (WindowFrame in the XAML) does not reach, and no
+    /// markup can name that view. So the hint is put on everything inside the box, each time it loads. Safe: the box's
+    /// faint tint is painted on the window's opaque background.
+    /// </summary>
+    private void OnFieldLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not TextBox box) return;
+        box.ApplyTemplate();
+        HintInside(box);
+
+        static void HintInside(DependencyObject parent)
+        {
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+            {
+                var child = VisualTreeHelper.GetChild(parent, i);
+                RenderOptions.SetClearTypeHint(child, ClearTypeHint.Enabled);
+                HintInside(child);
+            }
+        }
     }
 
     private static ScrollViewer? FindScrollViewer(DependencyObject root)
@@ -1002,15 +2309,31 @@ public partial class SettingsWindow : Window
     }
 
     // ===== Building blocks =====
-    private void Header(string title, string? description)
+    private void Header(string title, string? description, string? badge = null)
     {
-        Page.Children.Add(new TextBlock
+        var text = new TextBlock
         {
             Text = title,
             FontSize = 15,
             FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(0, Page.Children.Count == 0 ? 6 : 18, 0, description == null ? 6 : 2),
-        });
+        };
+        if (badge == null) Page.Children.Add(text);
+        else
+        {
+            // A small pill beside the title, the look of the version chip on the About page: accent fill, as tall as the title's text.
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = text.Margin };
+            text.Margin = new Thickness(0);
+            text.VerticalAlignment = VerticalAlignment.Center;
+            var chip = new Border { CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 2, 8, 3), Margin = new Thickness(8, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            chip.SetResourceReference(Border.BackgroundProperty, "OkBrush");
+            var chipText = new TextBlock { Text = badge, FontSize = 11, FontWeight = FontWeights.SemiBold };
+            chipText.SetResourceReference(TextBlock.ForegroundProperty, "PanelSolidBrush");
+            chip.Child = chipText;
+            row.Children.Add(text);
+            row.Children.Add(chip);
+            Page.Children.Add(row);
+        }
         if (description != null) Note(description, bottom: 8);
     }
 
@@ -1175,7 +2498,9 @@ public partial class SettingsWindow : Window
     {
         if (_host.WindowTextSize is not { } got || Ui.ColumnFlow.Shortfall(_s.WindowTextScale, got.Gain) is not int percent) return null;
         return got.FewerPanelsHelp
-            ? Loc.F("As large as fits here with the panels shown: {0} %. For larger text, show fewer panels (Panels page).", percent)
+            ? _cardsMode // with a page per card, the panels of a window or full screen are on card 1's
+                ? Loc.F("As large as fits here with the panels shown: {0} %. For larger text, show fewer panels (Card 1 page).", percent)
+                : Loc.F("As large as fits here with the panels shown: {0} %. For larger text, show fewer panels (Panels page).", percent)
             : Loc.F("As large as the panels allow here: {0} %.", percent);
     }
 

@@ -182,7 +182,7 @@ public partial class WidgetWindow
     private void SetGpuExpanded(bool expanded)
     {
         GpuDetails.IsVisible = expanded;
-        GpuPowerPath.IsVisible = expanded;
+        GpuPowerPath.IsVisible = expanded && !_meterless;
         GpuSession.IsVisible = expanded;
         if (_lastGpu != null && _gpuStats != null) ShowGpu(_lastGpu, _gpuStats);
     }

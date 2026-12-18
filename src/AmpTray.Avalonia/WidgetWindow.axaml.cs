@@ -93,6 +93,14 @@ public partial class WidgetWindow : Window
         };
         _care.Tick += (_, _) => { StepShift(); UpdateDim(); };
         _care.Start();
+        OpenWidgets.Add(this);
+        // Running timers and the list of widgets would keep a closed widget (another card's) alive.
+        Closed += (_, _) =>
+        {
+            _care.Stop();
+            _moveSettle.Stop();
+            OpenWidgets.Remove(this);
+        };
 
         PointerPressed += OnPointerPressed;
         PointerReleased += OnPointerReleased;
@@ -193,7 +201,29 @@ public partial class WidgetWindow : Window
     /// <summary>The opacity of the view that is shown, while the pointer is elsewhere.</summary>
     private double RestOpacity => InWindow && !CoversScreen ? 1 : _baseOpacity;
 
-    private void RefreshAlpha() => ApplyAlpha(_opaqueOnHover && (InWindow ? _hover : IsPointerOver) ? 1 : RestOpacity);
+    private void RefreshAlpha() => ApplyAlpha(_opaqueOnHover && ((InWindow ? _hover : IsPointerOver) || OtherHovered) ? 1 : RestOpacity);
+
+    /// <summary>Every widget that is not closed (card 1's and the other cards'): they share one panel colour.</summary>
+    private static readonly List<WidgetWindow> OpenWidgets = new();
+
+    /// <summary>
+    /// The pointer is over another card's widget. The panel colour is the app's, not this window's, so hovering any
+    /// widget makes them all solid; one widget deciding alone would undo the hover of the one under the pointer.
+    /// </summary>
+    private bool OtherHovered => !OwnColours && OpenWidgets.Any(w => !ReferenceEquals(w, this) && !w.OwnColours && w._hover && w.Shown);
+
+    /// <summary>
+    /// A card besides card 1: its panel colour is this window's own, so its opacity (and its hover) are its own too.
+    /// Card 1's widget never sets it and keeps the application's colours, which its window and full-screen views share.
+    /// </summary>
+    public bool OwnColours { get; private set; }
+    private double _ownAlpha = -1;
+
+    public void UseOwnColours()
+    {
+        OwnColours = true;
+        RefreshAlpha();
+    }
 
     /// <summary>
     /// Fades only the panel background; text, bars, gauges and banners keep their full colour.
@@ -202,6 +232,15 @@ public partial class WidgetWindow : Window
     private void ApplyAlpha(double opacity)
     {
         opacity = Math.Clamp(opacity, 0, 1);
+        if (OwnColours)
+        {
+            if (opacity == _ownAlpha) return;
+            _ownAlpha = opacity;
+            AppTheme.SetPanelAlpha(this, opacity);
+            Graph.InvalidateVisual();
+            GpuGauge.InvalidateVisual();
+            return;
+        }
         AppTheme.SetPanelAlpha(opacity);
         _host?.SetSeeThrough(InWindow && opacity < 1);
     }
@@ -381,6 +420,20 @@ public partial class WidgetWindow : Window
         if (_last != null && _stats != null) ShowSample(_last, _port, _stats);
     }
 
+    private bool _meterless;
+
+    /// <summary>
+    /// A card with no WireView: the header shows nothing about one (no status line, no meter power) and the GPU panel
+    /// drops the cable sentence. Card 1 only while there are other cards and no meter is left for it.
+    /// </summary>
+    public void SetMeterless(bool on)
+    {
+        if (_meterless == on) return;
+        _meterless = on;
+        StatusDot.IsVisible = MeterTitle.IsVisible = TotalPower.IsVisible = StatusText.IsVisible = TotalCurrent.IsVisible = !on;
+        GpuPowerPath.IsVisible = _expanded && !on;
+    }
+
     public void SetPanels(bool wires, bool temps, bool graph, bool faults, bool gpu)
     {
         WiresSection.IsVisible = wires;
@@ -478,6 +531,11 @@ public partial class WidgetWindow : Window
     /// <summary>Re-applies theme-derived values that are not resource references.</summary>
     public void RefreshTheme()
     {
+        if (OwnColours)
+        {
+            _ownAlpha = -1; // the theme may be another one: this window's shades again
+            RefreshAlpha();
+        }
         Graph.InvalidateVisual();
         GpuGauge.InvalidateVisual();
         InvalidateFaults();
@@ -747,10 +805,10 @@ public partial class WidgetWindow : Window
         foreach (var ev in recent)
         {
             var line = new TextBlock { FontSize = 11, Margin = new Thickness(0, 1, 0, 1) };
-            line.Inlines!.Add(new Run($"{ev.Time:HH:mm:ss}   ") { Foreground = AppTheme.BrushOf("TextMuted") });
+            line.Inlines!.Add(new Run($"{ev.Time:HH:mm:ss}   ") { Foreground = AppTheme.BrushOf(this, "TextMuted") });
             line.Inlines.Add(new Run($"{SensorSnapshot.Describe(ev.Fault)} {(ev.Active ? Loc.T("raised") : Loc.T("cleared"))}")
             {
-                Foreground = AppTheme.BrushOf(ev.Active ? "CritBrush" : "TextSecondary"),
+                Foreground = AppTheme.BrushOf(this, ev.Active ? "CritBrush" : "TextSecondary"),
             });
             FaultEvents.Children.Add(line);
         }

@@ -23,6 +23,8 @@ public sealed class GpuSnapshot
 {
     public DateTime Timestamp { get; init; } = DateTime.Now;
     public string Name { get; init; } = "";
+    /// <summary>NVML's UUID of the card ("GPU-…"); a change means another card is being read.</summary>
+    public string Uuid { get; init; } = "";
     public string DriverVersion { get; init; } = "";
 
     public double TempC { get; init; }

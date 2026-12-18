@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -18,6 +19,10 @@ public sealed class DataLogger : IDisposable
     private StreamWriter? _writer;
     private string? _basePath;
     private DateTime _lastWrite = DateTime.MinValue;
+    private readonly string _tag;
+
+    /// <summary><paramref name="fileTag"/> names another card's files (wireview_5080_yyyy-MM-dd.csv); "" keeps the main card's names.</summary>
+    public DataLogger(string fileTag = "") => _tag = fileTag ?? "";
 
     public string? CurrentFile { get; private set; }
     public string? LastError { get; private set; }
@@ -28,7 +33,7 @@ public sealed class DataLogger : IDisposable
 
         try
         {
-            string basePath = Path.Combine(folder, $"wireview_{s.Timestamp:yyyy-MM-dd}.csv");
+            string basePath = Path.Combine(folder, _tag.Length == 0 ? $"wireview_{s.Timestamp:yyyy-MM-dd}.csv" : $"wireview_{_tag}_{s.Timestamp:yyyy-MM-dd}.csv");
             if (basePath != _basePath || _writer == null) Open(basePath);
             _writer!.WriteLine(FormatRow(s, gpu));
             _lastWrite = s.Timestamp;
@@ -37,6 +42,25 @@ public sealed class DataLogger : IDisposable
         catch (Exception ex)
         {
             // Typically the file is locked by another program; drop the writer and retry on the next sample.
+            LastError = ex.Message;
+            Close();
+        }
+    }
+
+    /// <summary>A row for a card without a WireView: the device columns stay empty.</summary>
+    public void WriteGpuOnly(GpuSnapshot g, string folder, int intervalSeconds)
+    {
+        if (intervalSeconds > 0 && (g.Timestamp - _lastWrite).TotalSeconds < intervalSeconds - 0.05) return;
+        try
+        {
+            string basePath = Path.Combine(folder, _tag.Length == 0 ? $"wireview_{g.Timestamp:yyyy-MM-dd}.csv" : $"wireview_{_tag}_{g.Timestamp:yyyy-MM-dd}.csv");
+            if (basePath != _basePath || _writer == null) Open(basePath);
+            _writer!.WriteLine(FormatGpuOnlyRow(g));
+            _lastWrite = g.Timestamp;
+            LastError = null;
+        }
+        catch (Exception ex)
+        {
             LastError = ex.Message;
             Close();
         }
@@ -92,7 +116,6 @@ public sealed class DataLogger : IDisposable
     {
         var inv = CultureInfo.InvariantCulture;
         string T(double c) => SensorSnapshot.IsTempPresent(c) ? c.ToString("0.0", inv) : "";
-        string N(double? v, string f) => v is double d ? d.ToString(f, inv) : "";
 
         var cells = new[]
             {
@@ -109,13 +132,27 @@ public sealed class DataLogger : IDisposable
                 $"0x{s.FaultStatus:X4}", $"0x{s.FaultLog:X4}",
                 "\"" + string.Join("; ", SensorSnapshot.Decode(s.FaultStatus).Select(SensorSnapshot.Describe)) + "\"",
             })
-            .Concat(g == null
-                ? Enumerable.Repeat("", 8)
-                : new[]
-                {
-                    N(g.TempC, "0"), N(g.MemTempC, "0"), N(g.LoadPct, "0"), N(g.PowerW, "0.0"), N(g.PowerLimitW, "0"),
-                    N(g.MemUsedBytes / 1048576.0, "0"), N(g.CoreMhz, "0"), N(g.FanPct, "0"),
-                });
+            .Concat(GpuCells(g));
         return string.Join(",", cells);
     }
+
+    /// <summary>The 8 GPU cells, shared so a GPU-only row cannot drift from a full one.</summary>
+    private static IEnumerable<string> GpuCells(GpuSnapshot? g)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        string N(double? v, string f) => v is double d ? d.ToString(f, inv) : "";
+        return g == null
+            ? Enumerable.Repeat("", 8)
+            : new[]
+            {
+                N(g.TempC, "0"), N(g.MemTempC, "0"), N(g.LoadPct, "0"), N(g.PowerW, "0.0"), N(g.PowerLimitW, "0"),
+                N(g.MemUsedBytes / 1048576.0, "0"), N(g.CoreMhz, "0"), N(g.FanPct, "0"),
+            };
+    }
+
+    /// <summary>One row of GPU readings with the device columns left empty (27 of them: 2 totals, 18 wire cells, 4 temps, 3 faults).</summary>
+    private static string FormatGpuOnlyRow(GpuSnapshot g) => string.Join(",",
+        new[] { g.Timestamp.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) }
+            .Concat(Enumerable.Repeat("", 27))
+            .Concat(GpuCells(g)));
 }

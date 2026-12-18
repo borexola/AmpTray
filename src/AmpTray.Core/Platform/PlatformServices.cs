@@ -16,7 +16,7 @@ public static class PlatformServices
 /// </summary>
 public sealed class NullPlatform : IPlatform
 {
-    public IReadOnlyCollection<string> FindUsbSerialPorts(ushort vendorId, ushort productId) => Array.Empty<string>();
+    public IReadOnlyCollection<UsbSerialPort> FindUsbSerialPorts(ushort vendorId, ushort productId) => Array.Empty<UsbSerialPort>();
 
     public IDeviceLock? OpenDeviceLock(out string? problem)
     {

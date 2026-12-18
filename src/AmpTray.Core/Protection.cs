@@ -42,7 +42,8 @@ public sealed class ShutdownSettings
 
 public enum ShutdownRule { Temperature, Wires, Fault, Power, GpuTemperature }
 
-public sealed record PendingRule(ShutdownRule Rule, string Condition, TimeSpan Remaining);
+/// <summary>A rule that is timing. <paramref name="Card"/> is the id of the other card it is on; "" = the main card.</summary>
+public sealed record PendingRule(ShutdownRule Rule, string Condition, TimeSpan Remaining, string Card = "");
 
 public sealed record ShutdownEvaluation(IReadOnlyList<PendingRule> Pending, PendingRule? Triggered);
 
@@ -163,6 +164,9 @@ public sealed class ShutdownMonitor
     {
         foreach (var st in _states.Values) Clear(st);
     }
+
+    /// <summary>Forget one rule's timer (the GPU it watches was replaced by another): what was timed belonged to the other GPU.</summary>
+    public void Reset(ShutdownRule rule) => Clear(_states[rule]);
 
     private static void Clear(State st)
     {

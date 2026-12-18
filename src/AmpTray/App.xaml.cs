@@ -36,17 +36,33 @@ public partial class App : System.Windows.Application, ISettingsHost
     private readonly GpuStats _gpuStats = new();
     private readonly FaultAlert _alert = new();
     private Ui.HotkeyController? _hotkey;
+    // In-game overlay (RivaTuner Statistics Server): written by a timer while it is on, whether or not the widget is shown.
+    private readonly Overlay.RtssOverlay _overlay = new();
+    private DispatcherTimer? _overlayTimer;
+    private bool _overlayOn, _overlayChecked;
+    private volatile bool _overlayClosed;
+    private bool? _mainShows; // Settings.MainWidgetShows as last applied
+    private volatile bool _overlayUsed; // the overlay was on at some point in this run
 
     private Forms.NotifyIcon? _tray;
     private Forms.ContextMenuStrip? _menu;
     private Forms.ToolStripMenuItem? _showItem, _expandedItem, _topmostItem, _clickThroughItem, _logItem, _ackItem, _clearFaultsItem;
     private Forms.ToolStripMenuItem? _wiresItem, _tempsItem, _graphItem, _faultsItem, _gpuItem, _themeMenu;
+    /// <summary>
+    /// What the open menu means: the card whose widget it was opened from (null = card 1), and whether it was opened from
+    /// a widget at all (else from the tray icon). Kept until the next opening: an item's click comes after the menu closed.
+    /// </summary>
+    private CardWatch? _menuCard;
+    private bool _menuFromWidget;
+    /// <summary>True only while <see cref="ShowWidgetMenu"/> is opening the menu, so its Opening leaves the target alone.</summary>
+    private bool _openingFromWidget;
     private Forms.ToolStripMenuItem? _panelsMenu, _viewMenu, _openLogItem, _settingsItem, _exitItem, _updateItem;
     private UpdateInfo? _update;
 
     private string? _port;
     private SensorSnapshot? _last;
     private GpuSnapshot? _lastGpu;
+    private string? _lastGpuId; // the card the GPU stats and graph are about
     private readonly AlertTracker _alerts = new();
     private readonly AlertMonitor _customAlerts = new();
     private IReadOnlyList<ActiveAlert> _raised = Array.Empty<ActiveAlert>();
@@ -56,10 +72,24 @@ public partial class App : System.Windows.Application, ISettingsHost
     private string _alertMessage = "";
     private DispatcherTimer? _testTimer, _fpsTimer;
     private readonly ShutdownMonitor _shutdown = new();
-    private readonly System.Collections.Generic.HashSet<ShutdownRule> _notifiedPending = new();
+    private readonly System.Collections.Generic.HashSet<(ShutdownRule Rule, string Card)> _notifiedPending = new();
     private System.Collections.Generic.IReadOnlyList<PendingRule> _pending = Array.Empty<PendingRule>();
     private ShutdownCountdownWindow? _countdown;
-    private ShutdownRule? _countdownRule;
+    private (ShutdownRule Rule, string Card)? _countdownRule;
+    /// <summary>A watcher for every other card in the settings (UI thread only).</summary>
+    private readonly List<CardWatch> _extras = new();
+    /// <summary>The floating widget of every other card that shows one (UI thread only). A kept watcher keeps its widget.</summary>
+    private readonly Dictionary<CardWatch, WidgetWindow> _cardWidgets = new();
+    /// <summary>The tray's "Show {card}" items, one per other card, after "Show widget".</summary>
+    private readonly List<Forms.ToolStripMenuItem> _cardItems = new();
+    /// <summary>Which GPU each meter's power follows (UI thread only); it only suggests, it never pairs.</summary>
+    private readonly MeterPairing _pairing = new();
+    /// <summary>The (meter, GPU) pairings already suggested in this run, so each is notified once.</summary>
+    private readonly HashSet<(string Serial, string Gpu)> _pairingSuggested = new();
+    /// <summary>Whether another card claims a meter; rebuilt in ApplySettings, read by the main poller's thread.</summary>
+    private volatile Func<string, bool> _claims = _ => false;
+    /// <summary>The main card's GPU name as last seen, so its label does not change while the GPU is briefly away.</summary>
+    private string? _mainGpuName;
     private bool _shutdownIssued, _mutexWarned, _deferredToService;
     private DateTime _shutdownRetryNotBefore = DateTime.MinValue;
     private Forms.ToolStripMenuItem? _armItem, _cancelShutdownItem;
@@ -84,7 +114,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             try
             {
                 while (_showSignal.WaitOne())
-                    Dispatcher.BeginInvoke(() => { SetVisible(true); _window?.BringToFront(); });
+                    Dispatcher.BeginInvoke(() => { WantMainWidget(); SetVisible(true); _window?.BringToFront(); });
             }
             catch (ObjectDisposedException) { }
         }) { IsBackground = true, Name = "Show signal" }.Start();
@@ -146,6 +176,8 @@ public partial class App : System.Windows.Application, ISettingsHost
         // The floating widget always starts compact (expanded is a per-session view); a window or a
         // full-screen panel comes back the way it was left.
         if (_settings.View == Ui.ViewModes.Widget) _settings.Expanded = false;
+        // Every widget starts compact: the other cards' too (theirs is always the floating widget).
+        foreach (var card in _settings.ExtraCards) card.Expanded = false;
         ApplyInstallerLanguage(_settings);
         if (!_settings.StartupConfigured)
         {
@@ -160,7 +192,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         Loc.Changed += OnLanguageChanged;
 
         _window = new WidgetWindow();
-        _window.MenuRequested += () => _menu?.Show(Forms.Cursor.Position);
+        _window.MenuRequested += () => ShowWidgetMenu(null);
         _window.Moved += SavePosition;
         _window.Saved = new WidgetWindow.Placement(_settings.WindowLeft, _settings.WindowTop, _settings.WindowWidth, _settings.WindowHeight, _settings.WindowMaximized);
         _window.WindowMoved += p =>
@@ -173,7 +205,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             _settings.Save();
         };
         _window.ViewRequested += SetView;
-        _window.HiddenByUser += () => { _settings.Visible = false; _settings.Save(); RefreshMenu(); };
+        _window.HiddenByUser += () => { _settings.Visible = false; _settings.Save(); ShowCardWidgets(); RefreshMenu(); };
         _window.ExpandToggleRequested += () => { _settings.Expanded = !_settings.Expanded; ApplySettings(); };
         _window.SettingsRequested += OpenSettings;
         _window.AcknowledgeRequested += Acknowledge;
@@ -196,24 +228,29 @@ public partial class App : System.Windows.Application, ISettingsHost
 
         BuildTray();
 
-        _poller = new DevicePoller(_settings.PollMs);
+        // Reads the current claims each time (never the live settings list), so a settings change that claims or frees a meter is followed.
+        _claims = CardSettings.ClaimedBy(_settings.ExtraCards);
+        _poller = new DevicePoller(_settings.PollMs, _settings.WireViewSerial, serial => _claims(serial));
         _poller.ConnectionChanged += port => Dispatcher.BeginInvoke(() => OnConnectionChanged(port));
         _poller.Sample += s => Dispatcher.BeginInvoke(() => OnSample(s));
         _poller.ClearFaultsDone += r => Dispatcher.BeginInvoke(() => OnClearFaultsDone(r));
 
-        _gpu = new GpuPoller(_settings.PollMs, _settings.GpuIndex);
+        _gpu = new GpuPoller(_settings.PollMs, _settings.GpuIndex, _settings.GpuId);
         _gpu.Sample += g => Dispatcher.BeginInvoke(() => OnGpuSample(g));
 
         // Sleep/resume and clock changes make elapsed wall-clock time meaningless for the shutdown rules.
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         SystemEvents.TimeChanged += OnTimeChanged;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        // Our text must not stay in games after AmpTray has gone, however it goes.
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => CloseOverlay();
 
         ApplySettings();
-        if (_settings.Visible) _window.Reveal();
+        if (_settings.MainWidgetOnScreen) _window.Reveal();
         _ = _hotkey.StartAsync();
         _poller.Start();
         _gpu.Start();
+        SyncExtras();
         if (_settings.CheckUpdates) _ = CheckForUpdatesAsync();
 
         // FPS comes from the background service's fps.json; show the foreground process, else the busiest one.
@@ -236,11 +273,17 @@ public partial class App : System.Windows.Application, ISettingsHost
     private void OnLanguageChanged()
     {
         _window?.ApplyLanguage();
+        foreach (var win in _cardWidgets.Values) win.ApplyLanguage();
         ApplyMenuTexts();
         UpdateRecording();
         _iconKey = "";
         UpdateTray(force: true);
-        if (_alerting) _window?.ShowAlert(_alertMessage, _settings.FlashWidget);
+        if (_alerting)
+        {
+            _window?.ShowAlert(_alertMessage, _settings.FlashWidget);
+            foreach (var win in _cardWidgets.Values) win.ShowAlert(_alertMessage, _settings.FlashWidget);
+        }
+        RefreshMenu(); // the "Show {card}" items
     }
 
     private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
@@ -253,6 +296,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             // USB serial ports and the GPU driver come back a little after the OS does: look for them again now.
             _poller?.Reconnect();
             _gpu?.Reconnect();
+            foreach (var w in _extras) w.Reconnect();
         });
     }
 
@@ -270,8 +314,10 @@ public partial class App : System.Windows.Application, ISettingsHost
         bool hadSomething = _pending.Count > 0 || _countdown != null;
         _shutdown.Reset();
         _customAlerts.Reset(); // time spent asleep counts for an alert no more than for a shutdown
+        foreach (var w in _extras) { w.Rules.Reset(); w.Alerts.Reset(); }
         _pending = Array.Empty<PendingRule>();
         _window?.ShowShutdownPending(null, 0);
+        foreach (var win in _cardWidgets.Values) win.ShowShutdownPending(null, 0);
         _countdown?.Abort();
         _countdown = null;
         if (hadSomething)
@@ -331,6 +377,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         if (pick != null && pick.Fps < 10) pick = null;
         if (pick != null) { _lastFpsPid = pick.Pid; _lastFpsPickAt = DateTime.UtcNow; }
         _window.ShowFps(pick?.Fps, pick?.Name, snap != null || ServiceManager.IsRunningCached());
+        foreach (var win in _cardWidgets.Values) win.ShowFps(pick?.Fps, pick?.Name, snap != null || ServiceManager.IsRunningCached());
         FpsDebug(snap, pick);
     }
 
@@ -453,8 +500,11 @@ public partial class App : System.Windows.Application, ISettingsHost
         SystemEvents.TimeChanged -= OnTimeChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         _hotkey?.Dispose();
+        CloseOverlay();
         _poller?.Dispose();
         _gpu?.Dispose();
+        CloseCardWidgets();
+        StopExtras();
         _alert.Dispose();
         _logger.Dispose();
         if (_tray != null)
@@ -474,13 +524,31 @@ public partial class App : System.Windows.Application, ISettingsHost
     {
         if (_window == null) return;
         var s = _settings;
+        s.FillCardLooks(); // a card added just now looks like card 1 until it is given a look of its own
 
         Theme.Apply(Theme.Resolve(s));
         Loc.Apply(s.Language);
         _window.SetView(s.View, s.FullScreenMonitor);
-        // "Always on top" also decides whether the widget, fault flash and countdown are pushed back above games.
+        // "Always on top" (card 1's) also decides whether the widget, fault flash and countdown are pushed back above games.
+        // Another card's widget that is on top is kept there on its own account (TopmostKeeper.Register, always).
         TopmostKeeper.Enabled = s.Topmost;
         _window.SetTopmost(s.Topmost);
+        // Card 1's "Show widget" switched, or the last other card gone: its widget follows, the others stay as they are.
+        // At least one widget is always on: no other card shows one (the last was switched off or removed), so card 1's
+        // switch goes back on for good, here, before any widget is shown or hidden.
+        if (!s.ExtraCards.Any(c => c.Shows)) s.MainWidgetShown = true;
+        bool mainShows = s.MainWidgetShows;
+        if (_mainShows is { } before && before != mainShows)
+        {
+            if (!mainShows)
+            {
+                // Settings, where the switch is, may belong to card 1's window: let go first, or it is hidden with it.
+                if (_settingsWindow is { Owner: not null } dialog) { dialog.Owner = null; dialog.Topmost = false; }
+                _window.Conceal();
+            }
+            else if (s.Visible) _window.RevealQuietly();
+        }
+        _mainShows = mainShows;
         if (_settingsWindow != null)
         {
             KeepInFront(_settingsWindow);
@@ -491,9 +559,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         ApplyOpacity();
         _window.SetScreenCare(s.PixelShift, s.DimWhenIdle);
         ApplyTextSize();
-        // Panel choices apply to the compact view; expanded shows everything, unless the user asked otherwise for a window.
-        if (s.PanelChoicesApply()) _window.SetPanels(s.ShowWires, s.ShowTemps, s.ShowGraph, s.ShowFaults, s.ShowGpu);
-        else _window.SetPanels(true, true, true, true, true);
+        ApplyMainPanels();
         _window.SetTopBar(s.ShowGpuTemp, s.ShowFps);
         _window.SetGraph(_history, s.GraphWindowSeconds, s.PollMs);
         _window.SetGpuGraph(_gpuHistory);
@@ -501,7 +567,12 @@ public partial class App : System.Windows.Application, ISettingsHost
         _canClear = CanClearNow(_last); // the tray menu is refreshed below
         _window.SetExpanded(s.Expanded);
         _window.RefreshTheme();
-        if (_poller != null) _poller.IntervalMs = s.PollMs;
+        _claims = CardSettings.ClaimedBy(s.ExtraCards);
+        if (_poller != null)
+        {
+            _poller.IntervalMs = s.PollMs;
+            _poller.WantedSerial = s.WireViewSerial;
+        }
         if (_fpsTimer != null) _fpsTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(250, s.PollMs)); // FPS updates at the same rate
         _shutdown.MaxGap = TimeSpan.FromSeconds(Math.Max(10, s.PollMs * 4 / 1000.0));
         _customAlerts.MaxGap = _shutdown.MaxGap;
@@ -509,23 +580,34 @@ public partial class App : System.Windows.Application, ISettingsHost
         {
             _gpu.IntervalMs = s.PollMs;
             _gpu.DeviceIndex = s.GpuIndex;
+            _gpu.DeviceId = s.GpuId;
         }
-        if (!s.LogEnabled) _logger.Close();
+        _pairing.PollInterval = TimeSpan.FromMilliseconds(s.PollMs);
+        if (_poller != null) SyncExtras(); // _poller is null until start-up has wired everything; start-up then calls it
+        if (!s.LogEnabled)
+        {
+            _logger.Close();
+            foreach (var w in _extras) w.Logger.Close();
+        }
         UpdateRecording();
 
         if (_alerting) StartAlert(_alertMessage, raise: false); // re-run with the new alert options
 
         var rules = ShutdownMonitor.ActiveRuleDescriptions(s.Shutdown).ToList();
         _window.SetShutdownArmed(s.Shutdown.Enabled, rules.Count == 0 ? Loc.T("(no rules enabled)") : string.Join("\n", rules));
+        foreach (var win in _cardWidgets.Values) win.SetShutdownArmed(s.Shutdown.Enabled, ArmedRules());
         if (!s.Shutdown.Enabled)
         {
             _shutdown.Reset();
+            foreach (var w in _extras) w.Rules.Reset();
             _pending = Array.Empty<PendingRule>();
             _window.ShowShutdownPending(null, 0);
+            foreach (var win in _cardWidgets.Values) win.ShowShutdownPending(null, 0);
             _countdown?.Abort();
             _countdown = null;
         }
 
+        ApplyOverlay();
         RefreshMenu();
         _iconKey = "";
         UpdateTray(force: true);
@@ -554,12 +636,30 @@ public partial class App : System.Windows.Application, ISettingsHost
 
     public (double Gain, bool FewerPanelsHelp)? WindowTextSize => _window?.WindowTextSize;
 
-    private void ApplyTextSize() =>
+    private void ApplyTextSize()
+    {
         _window?.SetTextScale(Math.Clamp(_settings.TextScale, Settings.MinTextScale, Settings.MaxTextScale),
             Math.Clamp(_settings.WindowTextScale, Settings.MinTextScale, Settings.MaxTextScale));
+        foreach (var (w, win) in _cardWidgets) ApplyCardTextSize(w, win);
+    }
 
-    private void ApplyOpacity() =>
+    private void ApplyOpacity()
+    {
         _window?.SetOpacity(Math.Clamp(_settings.Opacity, Settings.MinOpacity, 1.0), _settings.OpaqueOnHover);
+        foreach (var (w, win) in _cardWidgets) ApplyCardOpacity(w, win);
+    }
+
+    /// <summary>The text size of a card's widget (its own).</summary>
+    private double CardScale(CardWatch w) => Math.Clamp(LookOf(w).TextScale, Settings.MinTextScale, Settings.MaxTextScale);
+
+    private void ApplyCardTextSize(CardWatch w, WidgetWindow win) =>
+        win.SetTextScale(CardScale(w), Math.Clamp(_settings.WindowTextScale, Settings.MinTextScale, Settings.MaxTextScale));
+
+    private void ApplyCardOpacity(CardWatch w, WidgetWindow win)
+    {
+        var look = LookOf(w);
+        win.SetOpacity(Math.Clamp(look.Opacity, Settings.MinOpacity, 1.0), look.OpaqueOnHover);
+    }
 
     public bool StartupEnabled
     {
@@ -576,6 +676,8 @@ public partial class App : System.Windows.Application, ISettingsHost
         }
     }
 
+    public IReadOnlyList<GpuInfo> Gpus => _gpu?.Gpus ?? Array.Empty<GpuInfo>();
+
     public string LogStatus =>
         !_settings.LogEnabled ? Loc.T("Logging is off.")
         : _logger.LastError != null ? Loc.F("Can't write the log right now: {0}", _logger.LastError)
@@ -588,6 +690,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     {
         if (_settingsWindow != null)
         {
+            _settingsWindow.GoTo(page);
             _settingsWindow.Activate();
             return;
         }
@@ -620,6 +723,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         _port = port;
         if (port != null) AppLog.Info("device", "connected", "WireView connected on " + port, ("port", port));
         else AppLog.Warn("device", "disconnected", "WireView disconnected");
+        if (port != null) RecheckMainMeter(now: true); // a meter for card 1 after all: its panels are back before the first reading
         if (port != null && !_mutexWarned && _poller?.MutexProblem is string problem)
         {
             _mutexWarned = true;
@@ -631,6 +735,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             _clearSent = false;
             if (_canClear) { _canClear = false; RefreshMenu(); }
             _window?.ShowDisconnected(null);
+            RecheckMainMeter(now: true);
             // Device rules lose their data and reset; a GPU rule keeps timing.
             EvaluateShutdown(deviceFresh: false, gpuFresh: false);
             UpdateAlerts(deviceFresh: false, gpuFresh: false);
@@ -656,6 +761,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         EvaluateShutdown(deviceFresh: true, gpuFresh: false);
         UpdateTray();
         CheckExclusiveFullscreen();
+        if (_poller?.Serial is { Length: > 0 } serial) FeedPairing(serial, s, MainGpuUuid);
     }
 
     private bool _fullscreenHinted;
@@ -680,47 +786,613 @@ public partial class App : System.Windows.Application, ISettingsHost
 
     private void OnGpuSample(GpuSnapshot? g)
     {
+        // A reading without a UUID is not another card, and is not remembered as one.
+        if (GpuInfo.IsAnother(ref _lastGpuId, g?.Uuid))
+        {
+            // Another card: its peaks, energy and graph are not the last one's.
+            _gpuStats.Reset();
+            _gpuHistory.Clear();
+            // Nor are its GPU rule's and GPU alerts' timers.
+            _shutdown.Reset(ShutdownRule.GpuTemperature);
+            _customAlerts.ResetGpu();
+        }
         _lastGpu = g;
+        if (!string.IsNullOrWhiteSpace(g?.Name)) _mainGpuName = g.Name;
         if (g != null)
         {
+            AddOtherGpus(g.Uuid);
             _gpuStats.Add(g);
             _gpuHistory.Add(g.Timestamp, g.PowerW);
         }
         _window?.ShowGpu(g, _gpuStats);
+        RecheckMainMeter(now: false);
         EvaluateShutdown(deviceFresh: false, gpuFresh: g != null);
         UpdateAlerts(deviceFresh: false, gpuFresh: g != null);
         UpdateTray();
     }
 
+    // ===== Other cards =====
+
+    /// <summary>
+    /// One CardWatch per other card in the settings. A card whose id, GPU and meter are unchanged keeps its watcher (and its
+    /// rule timers); the others get a new one, the removed ones are disposed. Their late events are ignored by <see cref="OnExtra"/>.
+    /// </summary>
+    private void SyncExtras()
+    {
+        var cards = _settings.ExtraCards;
+        int pollMs = _settings.PollMs;
+        var tags = CardSettings.FileTags(cards);
+        var before = new List<CardWatch>(_extras);
+        // A kept watcher keeps its CSV name through a rename; a new card must not take that name.
+        var keptTags = new HashSet<string>(before.Where(w => cards.Any(w.Matches)).Select(w => w.FileTag), StringComparer.OrdinalIgnoreCase);
+        int added = 0;
+        var gone = CardWatch.Reconcile(_extras, cards, card =>
+        {
+            added++;
+            string tag = tags.TryGetValue(card.Id, out var t) ? t : card.FileTag();
+            if (keptTags.Contains(tag)) tag = card.Id;
+            var w = new CardWatch(card, pollMs, tag);
+            w.Changed += (c, df, gf) => Dispatcher.BeginInvoke(() => OnExtra(c, df, gf));
+            w.ConnectionChanged += (c, port) => Dispatcher.BeginInvoke(() =>
+            {
+                if (!_extras.Contains(c)) return;
+                if (port != null) AppLog.Info("device", "connected", $"WireView connected on {port} ({c.Label})", ("port", port), ("card", c.Card.Id));
+                else AppLog.Warn("device", "disconnected", $"WireView disconnected ({c.Label})", ("card", c.Card.Id));
+                if (port == null && _cardWidgets.TryGetValue(c, out var win)) win.ShowDisconnected(null);
+            });
+            w.Start();
+            return w;
+        });
+        foreach (var w in _extras) if (before.Contains(w)) w.SetPollMs(pollMs);
+        if (added > 0 || gone.Count > 0)
+            AppLog.Info("cards", "watchers", $"Card watchers: {_extras.Count - added} kept, {added} added, {gone.Count} removed");
+        SyncCardWidgets(); // closes the widgets of the watchers that went
+        foreach (var w in gone) w.Dispose();
+    }
+
+    private void StopExtras()
+    {
+        var gone = new List<CardWatch>(_extras);
+        _extras.Clear();
+        foreach (var w in gone) w.Dispose();
+    }
+
+    private void OnExtra(CardWatch w, bool deviceFresh, bool gpuFresh)
+    {
+        if (!_extras.Contains(w)) return; // removed or replaced by a settings change meanwhile
+        w.Record(deviceFresh, gpuFresh);
+        if (_cardWidgets.TryGetValue(w, out var win))
+        {
+            if (deviceFresh && w.Last is { } last) win.ShowSample(last, w.Port ?? "?", w.Stats);
+            if (!deviceFresh)
+            {
+                // A GPU reading, or the GPU went away (its last reading is then gone): as on Linux.
+                win.ShowGpu(w.LastGpu, w.GpuStats);
+                // A connection change, or the GPU went away: no meter reading means the meter part shows it is searching.
+                if (!gpuFresh && w.Last == null) win.ShowDisconnected(null);
+            }
+        }
+        if (_settings.LogEnabled) w.Log(deviceFresh, gpuFresh, _settings.LogFolder, _settings.LogIntervalSeconds);
+        EvaluateShutdown(false, false, w, deviceFresh, gpuFresh);
+        UpdateAlerts(false, false, w, deviceFresh, gpuFresh);
+        UpdateTray();
+        if (deviceFresh && w.Last is { } s && w.Card.WireViewSerial.Length > 0) FeedPairing(w.Card.WireViewSerial, s, w.Card.GpuId);
+    }
+
+    // ===== Other cards' widgets =====
+
+    /// <summary>The card in the settings that <paramref name="w"/> watches (the watcher holds a copy).</summary>
+    private CardSettings? StoredCard(CardWatch w) => _settings.ExtraCards.FirstOrDefault(c => c.Id == w.Card.Id);
+
+    /// <summary>How a card's widget looks: the card's own look in the settings (the watcher holds a copy of the card).</summary>
+    private IWidgetLook LookOf(CardWatch w) => StoredCard(w) is { } card ? _settings.LookOf(card) : w.Card.Look ?? (IWidgetLook)_settings;
+
+    /// <summary>
+    /// One floating widget per other card that shows one: made for a card switched on, closed for one switched off or
+    /// removed, and every one given its card's look. Runs after every reconcile (so with every ApplySettings).
+    /// </summary>
+    private void SyncCardWidgets()
+    {
+        if (_window == null) return;
+        foreach (var (w, win) in _cardWidgets.Where(kv => !_extras.Contains(kv.Key) || !kv.Key.Card.Shows).ToList())
+        {
+            _cardWidgets.Remove(w);
+            CloseQuietly(win);
+        }
+        foreach (var w in _extras)
+        {
+            if (!w.Card.Shows) continue;
+            bool made = !_cardWidgets.TryGetValue(w, out var win);
+            if (win == null)
+            {
+                win = MakeCardWidget(w);
+                _cardWidgets[w] = win;
+            }
+            ApplyCardLook(w, win);
+            if (made) ShowCardState(w, win);
+        }
+        ShowCardWidgets();
+        RefreshMenu();
+    }
+
+    private WidgetWindow MakeCardWidget(CardWatch w)
+    {
+        var win = new WidgetWindow();
+        win.UseOwnColours(); // its own opacity, whatever card 1's is
+        win.MenuRequested += () => ShowWidgetMenu(w);
+        win.Moved += () =>
+        {
+            // Without the pixel shift, as for card 1.
+            double left = win.AnchorLeft, top = win.AnchorTop;
+            if (!double.IsFinite(left) || !double.IsFinite(top)) return;
+            w.Card.Left = left;
+            w.Card.Top = top;
+            if (StoredCard(w) is { } c)
+            {
+                c.Left = left;
+                c.Top = top;
+            }
+            _settings.Save();
+        };
+        win.ExpandToggleRequested += () => ToggleCardExpanded(w);
+        win.SettingsRequested += () => OpenSettings(SettingsWindow.CardPrefix + w.Card.Id); // its own page
+        win.HiddenByUser += () => SetCardShown(w, false);
+        win.ResetStatsRequested += () =>
+        {
+            w.ResetStats();
+            if (w.Last is { } s) win.ShowSample(s, w.Port ?? "?", w.Stats);
+            if (w.LastGpu != null) win.ShowGpu(w.LastGpu, w.GpuStats);
+        };
+        win.AcknowledgeRequested += Acknowledge;
+        win.ShutdownCancelRequested += CancelPendingShutdown;
+        // Clearing faults, the update banner and the window views are card 1's only.
+        win.Closed += (_, _) =>
+        {
+            // Closed by something other than this app (we take a widget out of the list before closing it): as hidden by the user.
+            if (!_cardWidgets.TryGetValue(w, out var current) || !ReferenceEquals(current, win)) return;
+            _cardWidgets.Remove(w);
+            Dispatcher.BeginInvoke(() => { if (_extras.Contains(w)) SetCardShown(w, false); });
+        };
+        PlaceCardWidget(win, w);
+        return win;
+    }
+
+    /// <summary>
+    /// Its saved place, kept on the screens; not placed yet: beside card 1's widget, to its left, in the first place (one
+    /// widget width and a margin apart) where it covers no other widget.
+    /// </summary>
+    private void PlaceCardWidget(WidgetWindow win, CardWatch w)
+    {
+        var work = SystemParameters.WorkArea;
+        // Card 1's width (where this one starts from) and this card's own.
+        double mainWidth = Ui.ColumnFlow.WidgetWidth(false, Math.Clamp(_settings.TextScale, Settings.MinTextScale, Settings.MaxTextScale));
+        double width = Ui.ColumnFlow.WidgetWidth(false, CardScale(w));
+        double left, top;
+        double vl = SystemParameters.VirtualScreenLeft, vt = SystemParameters.VirtualScreenTop;
+        double vr = vl + SystemParameters.VirtualScreenWidth, vb = vt + SystemParameters.VirtualScreenHeight;
+        if (w.Card.Left is double l && w.Card.Top is double t)
+        {
+            // Kept on the screens if monitors changed since, as card 1's.
+            left = Math.Clamp(l, vl, Math.Max(vl, vr - 120));
+            top = Math.Clamp(t, vt, Math.Max(vt, vb - 80));
+        }
+        else
+        {
+            double mainLeft, mainTop;
+            if (_window != null && _settings.View == Ui.ViewModes.Widget && _window.IsVisible && double.IsFinite(_window.AnchorLeft) && double.IsFinite(_window.AnchorTop))
+            {
+                mainLeft = _window.AnchorLeft;
+                mainTop = _window.AnchorTop;
+            }
+            else
+            {
+                mainLeft = _settings.Left ?? work.Right - (mainWidth + 20) - 12;
+                mainTop = _settings.Top ?? work.Top + 12;
+            }
+            // The working area of the screen card 1's widget is on (the primary one when that is not known).
+            if (_window is { IsVisible: true } && PresentationSource.FromVisual(_window)?.CompositionTarget is { } target)
+            {
+                var toDevice = target.TransformToDevice;
+                var area = Forms.Screen.FromPoint(new System.Drawing.Point((int)((mainLeft + 20) * toDevice.M11), (int)((mainTop + 20) * toDevice.M22))).WorkingArea;
+                work = new Rect(area.Left / toDevice.M11, area.Top / toDevice.M22, area.Width / toDevice.M11, area.Height / toDevice.M22);
+            }
+            // What it must not cover: card 1's widget (or where it would be) and the other cards' widgets, placed or saved.
+            var taken = new List<Spot>();
+            if (_window != null && _settings.View == Ui.ViewModes.Widget && _window.IsVisible && double.IsFinite(_window.AnchorLeft) && double.IsFinite(_window.AnchorTop))
+                taken.Add(SpotOf(_window, mainWidth));
+            else taken.Add(new Spot(mainLeft, mainTop, mainWidth, UnknownHeight));
+            foreach (var other in _extras)
+            {
+                if (ReferenceEquals(other, w) || !other.Card.Shows) continue;
+                double otherWidth = Ui.ColumnFlow.WidgetWidth(false, CardScale(other));
+                if (_cardWidgets.TryGetValue(other, out var ow))
+                {
+                    if (!ReferenceEquals(ow, win)) taken.Add(SpotOf(ow, otherWidth));
+                }
+                else if (other.Card.Left is double ol && other.Card.Top is double ot) taken.Add(new Spot(ol, ot, otherWidth, UnknownHeight));
+            }
+            // Not saved until the user moves it.
+            (left, top) = FreeSpot(mainLeft, mainTop, width, UnknownHeight, 12, 80, work.Left, work.Top, work.Right, work.Bottom, taken);
+        }
+        win.WindowStartupLocation = WindowStartupLocation.Manual;
+        win.Left = left;
+        win.Top = top;
+    }
+
+    /// <summary>The height taken for a widget that has not been laid out yet.</summary>
+    private const double UnknownHeight = 200;
+
+    /// <summary>A widget's place on the desktop.</summary>
+    private readonly record struct Spot(double X, double Y, double W, double H)
+    {
+        public bool Overlaps(Spot o) => X < o.X + o.W && o.X < X + W && Y < o.Y + o.H && o.Y < Y + H;
+    }
+
+    /// <summary>Where a widget is (or is placed to appear): its place without the pixel shift, its size once laid out (else <paramref name="width"/> wide).</summary>
+    private static Spot SpotOf(WidgetWindow win, double width)
+    {
+        bool shown = win.IsVisible && double.IsFinite(win.AnchorLeft) && double.IsFinite(win.AnchorTop);
+        double x = shown ? win.AnchorLeft : win.Left, y = shown ? win.AnchorTop : win.Top;
+        bool laidOut = win.IsVisible && win.ActualWidth > 0 && win.ActualHeight > 0;
+        return new Spot(double.IsFinite(x) ? x : 0, double.IsFinite(y) ? y : 0,
+            laidOut ? win.ActualWidth : width, laidOut ? win.ActualHeight : UnknownHeight);
+    }
+
+    /// <summary>
+    /// The first place left of (<paramref name="fromX"/>, <paramref name="fromY"/>), one widget's width and a gap apart, that
+    /// covers none of <paramref name="taken"/>, on the working area. A row that reaches the area's left edge goes on below the
+    /// tallest widget in it. With no such place left: one not exactly on another widget.
+    /// </summary>
+    private static (double X, double Y) FreeSpot(double fromX, double fromY, double w, double h, double gap, double keep,
+        double left, double top, double right, double bottom, IReadOnlyList<Spot> taken)
+    {
+        double maxX = Math.Max(left, right - w), maxY = Math.Max(top, bottom - keep);
+        double y = Math.Clamp(fromY, top, maxY);
+        for (int row = 0; row < 100; row++)
+        {
+            for (int slot = row == 0 ? 1 : 0; slot < 1000; slot++)
+            {
+                double raw = fromX - slot * (w + gap);
+                double x = Math.Clamp(raw, left, maxX);
+                var spot = new Spot(x, y, w, h);
+                if (!taken.Any(spot.Overlaps)) return (x, y);
+                if (raw <= left) break; // the row is full up to the left edge
+            }
+            double next = y + h;
+            foreach (var r in taken)
+                if (r.Y < y + h && r.Y + r.H > y && r.X < fromX + w && r.X + r.W > left) next = Math.Max(next, r.Y + r.H);
+            if (next + gap > maxY) break;
+            y = next + gap;
+        }
+        double fx = Math.Clamp(fromX - (w + gap), left, maxX), fy = Math.Clamp(fromY, top, maxY);
+        for (int i = 0; i < 1000 && taken.Any(r => Math.Abs(r.X - fx) < 1 && Math.Abs(r.Y - fy) < 1); i++)
+        {
+            fy += 2 * gap;
+            if (fy > maxY) { fy = top; fx = Math.Clamp(fx - 2 * gap, left, maxX); }
+        }
+        return (fx, fy);
+    }
+
+    /// <summary>Compact or expanded, for one other card's widget: from its own button and from its right-click menu.</summary>
+    private void ToggleCardExpanded(CardWatch w)
+    {
+        if (!_cardWidgets.TryGetValue(w, out var win)) return;
+        bool expanded = !w.Card.Expanded;
+        w.Card.Expanded = expanded;
+        if (StoredCard(w) is { } c) c.Expanded = expanded;
+        ApplyCardPanels(w, win, expanded);
+        win.SetExpanded(expanded);
+        _settings.Save();
+    }
+
+    /// <summary>
+    /// The card's own look on its widget (panels, top bar, text size, opacity, on top, screen care, graph): always the
+    /// floating widget, with its own expanded state. Lock (click-through) and the FPS counter are the same for every widget.
+    /// </summary>
+    private void ApplyCardLook(CardWatch w, WidgetWindow win)
+    {
+        var s = LookOf(w);
+        win.SetTopmost(s.Topmost);
+        win.SetClickThrough(_settings.ClickThrough);
+        ApplyCardOpacity(w, win);
+        win.SetScreenCare(s.PixelShift, s.DimWhenIdle);
+        ApplyCardTextSize(w, win);
+        ApplyCardPanels(w, win, w.Card.Expanded);
+        win.SetTopBar(s.ShowGpuTemp, _settings.ShowFps);
+        win.SetGraph(w.History, s.GraphWindowSeconds, _settings.PollMs);
+        win.SetGpuGraph(w.GpuHistory);
+        win.SetClearFaultsAllowed(false);
+        win.SetExpanded(w.Card.Expanded);
+        win.RefreshTheme();
+    }
+
+    /// <summary>
+    /// As for card 1's floating widget, with the card's own choices: they apply to the compact view; expanded shows
+    /// everything. A card without a WireView shows only what it has: no wires, temperatures, faults or meter header.
+    /// </summary>
+    private void ApplyCardPanels(CardWatch w, WidgetWindow win, bool expanded)
+    {
+        var s = LookOf(w);
+        bool meter = w.Card.WireViewSerial.Length > 0;
+        if (!expanded) win.SetPanels(meter && s.ShowWires, meter && s.ShowTemps, s.ShowGraph, meter && s.ShowFaults, s.ShowGpu);
+        else win.SetPanels(meter, meter, true, meter, true);
+        win.SetMeterless(!meter);
+    }
+
+    /// <summary>A new widget catches up: the card's readings, the alert and shutdown banners, the badges.</summary>
+    private void ShowCardState(CardWatch w, WidgetWindow win)
+    {
+        if (w.Last is { } s) win.ShowSample(s, w.Port ?? "?", w.Stats);
+        else win.ShowDisconnected(null);
+        win.ShowGpu(w.LastGpu, w.GpuStats);
+        win.SetRecording(_settings.LogEnabled, LogStatus);
+        win.SetShutdownArmed(_settings.Shutdown.Enabled, ArmedRules());
+        var next = _pending.OrderBy(p => p.Remaining).FirstOrDefault();
+        win.ShowShutdownPending(next, Math.Max(0, _pending.Count - 1));
+        if (_alerting) win.ShowAlert(_alertMessage, _settings.FlashWidget);
+    }
+
+    private string ArmedRules()
+    {
+        var rules = ShutdownMonitor.ActiveRuleDescriptions(_settings.Shutdown).ToList();
+        return rules.Count == 0 ? Loc.T("(no rules enabled)") : string.Join("\n", rules);
+    }
+
+    /// <summary>Shown while AmpTray is (Settings.Visible), hidden with it. Never takes the keyboard from what is in front.</summary>
+    private void ShowCardWidgets()
+    {
+        foreach (var (w, win) in _cardWidgets.ToList())
+        {
+            if (_settings.Visible && w.Card.Shows)
+            {
+                if (!win.IsVisible) win.RevealQuietly();
+            }
+            else if (win.IsVisible) win.Conceal();
+        }
+    }
+
+    /// <summary>The tray item or the widget's own close: switches the card's widget on or off, and saves.</summary>
+    private void SetCardShown(CardWatch w, bool show)
+    {
+        w.Card.Show = show;
+        if (StoredCard(w) is { } c) c.Show = show;
+        _settings.Save();
+        ApplySettings();
+    }
+
+    private static void CloseQuietly(WidgetWindow win)
+    {
+        try { win.Close(); }
+        catch (InvalidOperationException) { /* already closing */ }
+    }
+
+    /// <summary>Exit: every other card's widget goes.</summary>
+    private void CloseCardWidgets()
+    {
+        var all = _cardWidgets.Values.ToList();
+        _cardWidgets.Clear(); // first, so their Closed handlers do not take it for the user hiding them
+        foreach (var win in all) CloseQuietly(win);
+    }
+
+    /// <summary>The tray's "Show {card}" items, one per other card, right after "Show widget"; none with one card.</summary>
+    private void RefreshCardItems()
+    {
+        if (_menu == null || _showItem == null) return;
+        if (_cardItems.Count != _extras.Count)
+        {
+            foreach (var item in _cardItems)
+            {
+                _menu.Items.Remove(item);
+                item.Dispose();
+            }
+            _cardItems.Clear();
+            int at = _menu.Items.IndexOf(_showItem) + 1;
+            for (int i = 0; i < _extras.Count; i++)
+            {
+                var item = new Forms.ToolStripMenuItem();
+                item.Click += (_, _) =>
+                {
+                    if (item.Tag is string id && _extras.FirstOrDefault(x => x.Card.Id == id) is { } card) SetCardShown(card, !card.Card.Shows);
+                };
+                _menu.Items.Insert(at + i, item);
+                _cardItems.Add(item);
+            }
+        }
+        for (int i = 0; i < _extras.Count; i++)
+        {
+            var w = _extras[i];
+            var item = _cardItems[i];
+            item.Tag = w.Card.Id;
+            string text = string.Format(Loc.T("Show {0}"), w.Label);
+            if (item.Text != text) item.Text = text;
+            item.Checked = w.Card.Shows;
+        }
+    }
+
+    // ===== Card 1 without a meter =====
+    private bool _mainMeterless;
+    private long _meterCheckAt;
+
+    /// <summary>
+    /// Whether card 1 has no meter to show right now (<see cref="CardSettings.MainMeterless"/>): with other cards, on "Any",
+    /// when every plugged-in meter is another card's. Lists USB devices only; nothing is sent to a meter. With one card it is
+    /// false without looking.
+    /// </summary>
+    private bool MainMeterlessNow() =>
+        _settings.ExtraCards.Count > 0 && _settings.WireViewSerial.Length == 0 && _port == null
+        && CardSettings.MainMeterless(_settings.ExtraCards, _settings.WireViewSerial, _port != null, MainGpuUuid.Length > 0,
+            WireViewReader.Present().Select(p => p.Serial));
+
+    /// <summary>
+    /// Card 1's panels. Without a meter left for it (only ever with other cards): what a GPU-only card shows, with card 1's
+    /// choices. Otherwise as always: the panel choices in the compact view; expanded shows everything, unless the user asked
+    /// otherwise for a window.
+    /// </summary>
+    private void ApplyMainPanels()
+    {
+        if (_window == null) return;
+        var s = _settings;
+        _mainMeterless = MainMeterlessNow();
+        _meterCheckAt = Environment.TickCount64;
+        if (_mainMeterless)
+        {
+            if (s.PanelChoicesApply()) _window.SetPanels(false, false, s.ShowGraph, false, s.ShowGpu);
+            else _window.SetPanels(false, false, true, false, true);
+        }
+        else if (s.PanelChoicesApply()) _window.SetPanels(s.ShowWires, s.ShowTemps, s.ShowGraph, s.ShowFaults, s.ShowGpu);
+        else _window.SetPanels(true, true, true, true, true);
+        _window.SetMeterless(_mainMeterless);
+    }
+
+    /// <summary>
+    /// A meter came or went: card 1's widget follows. <paramref name="now"/> false is the regular look (every few seconds,
+    /// from the GPU's readings), which only happens with other cards and card 1 on "Any" with nothing connected.
+    /// </summary>
+    private void RecheckMainMeter(bool now)
+    {
+        if (_window == null || (_settings.ExtraCards.Count == 0 && !_mainMeterless)) return;
+        if (!now)
+        {
+            if (_port != null || _settings.WireViewSerial.Length > 0 || Environment.TickCount64 - _meterCheckAt < 5000) return;
+        }
+        _meterCheckAt = Environment.TickCount64;
+        if (MainMeterlessNow() != _mainMeterless) ApplyMainPanels();
+    }
+
+    // ===== Meter pairing suggestion =====
+
+    /// <summary>The GPU card 1 is paired with: the chosen one, else the one it reads.</summary>
+    private string MainGpuUuid => _settings.GpuId.Length > 0 ? _settings.GpuId : _lastGpuId ?? "";
+
+    /// <summary>Board power of every GPU read in the last few polls (uuid → W): card 1's and every other card's.</summary>
+    private Dictionary<string, double> FreshGpuPower(DateTime now)
+    {
+        var power = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        if (_lastGpu is { } g && (now - g.Timestamp).TotalSeconds < 10 && g.Uuid.Length > 0) power[g.Uuid] = g.PowerW;
+        foreach (var w in _extras)
+            if (w.FreshGpu(now) is { } x && x.Uuid.Length > 0) power[x.Uuid] = x.PowerW;
+        return power;
+    }
+
+    /// <summary>
+    /// One fresh meter sample for the pairing check. Once the meter clearly follows a GPU other than its card's,
+    /// says so once per (meter, GPU) in this run: a log line and a notification. Never changes the pairing.
+    /// </summary>
+    private void FeedPairing(string serial, SensorSnapshot s, string cardGpu)
+    {
+        if (Gpus.Count(g => g.Uuid.Length > 0) < MeterPairing.MinGpus) return; // one GPU: nothing to tell apart
+        _pairing.Add(serial, s.Timestamp, s.TotalPowerW, FreshGpuPower(DateTime.Now), Gpus.Count(g => g.Uuid.Length > 0));
+        if (_pairing.Follows(serial) is not { } uuid || string.Equals(uuid, cardGpu, StringComparison.OrdinalIgnoreCase)) return;
+        if (!_pairingSuggested.Add((serial.ToUpperInvariant(), uuid.ToUpperInvariant()))) return;
+        string label = Gpus.FirstOrDefault(g => string.Equals(g.Uuid, uuid, StringComparison.OrdinalIgnoreCase))?.Label ?? uuid;
+        AppLog.Info("cards", "pairing-suggested", $"The WireView {serial} follows {label}, not its card's GPU", ("serial", serial), ("gpu", uuid), ("card-gpu", cardGpu));
+        if (_settings.Notify) _tray?.ShowBalloonTip(10000, Loc.T("WireView pairing"),
+            string.Format(Loc.T("The WireView's power follows {0}. Open Settings to pair them."), label), Forms.ToolTipIcon.Info);
+    }
+
+    /// <summary>For Settings: the meter card 1 is connected to now, "" when none.</summary>
+    public string MainMeterInUse => _poller?.Serial is { Length: > 0 } serial && _port != null ? serial : "";
+
+    /// <summary>For Settings: whether a card is reading this meter now (card 1's poller or another card's has its port open). Nothing is sent to a meter for it.</summary>
+    public bool MeterConnected(string serial) =>
+        serial.Length > 0
+        && ((_port != null && string.Equals(_poller?.Serial, serial, StringComparison.OrdinalIgnoreCase))
+            || _extras.Any(w => w.Port != null && string.Equals(w.Card.WireViewSerial, serial, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>For Settings → Cards: a connected meter whose power follows a GPU other than its card's, or null.</summary>
+    public (string Serial, string GpuUuid)? PairingSuggestion
+    {
+        get
+        {
+            if (_poller?.Serial is { Length: > 0 } main && _port != null && Suggest(main, MainGpuUuid) is { } a) return a;
+            foreach (var w in _extras)
+                if (w.Last != null && w.Card.WireViewSerial.Length > 0 && Suggest(w.Card.WireViewSerial, w.Card.GpuId) is { } b) return b;
+            return null;
+
+            (string, string)? Suggest(string serial, string cardGpu) =>
+                _pairing.Follows(serial) is { } uuid && !string.Equals(uuid, cardGpu, StringComparison.OrdinalIgnoreCase) ? (serial, uuid) : null;
+        }
+    }
+
+    /// <summary>
+    /// Every GPU in the PC that no card has becomes a card of its own (widget off), so the rules watch it too: the first
+    /// time the GPUs are known, and whenever one turns up later. Run with each GPU reading; the list it looks at is the
+    /// one the GPU reader made when it last opened the driver (start-up, and again after a driver error or another GPU chosen).
+    /// </summary>
+    private void AddOtherGpus(string mainUuid)
+    {
+        // Not on a reading without a UUID: card 1's own GPU could not be told from the others.
+        if (_gpu == null || mainUuid.Length == 0) return;
+        var gpus = _gpu.Gpus;
+        var without = CardSettings.GpusWithoutCard(gpus, _settings.GpuId, _settings.GpuIndex, _settings.ExtraCards);
+        if (without.Count == 0)
+        {
+            // CardsConfigured no longer stops anything; it is still written as before (the first time two GPUs are seen).
+            if (_settings.CardsConfigured || gpus.Count(g => g.Uuid.Length > 0) < 2) return; // nothing new: nothing is saved
+            _settings.CardsConfigured = true;
+            _settings.Save();
+            return;
+        }
+        foreach (var other in without)
+        {
+            _settings.ExtraCards.Add(new CardSettings { GpuId = other.Uuid, Look = WidgetLook.From(_settings) });
+            AppLog.Info("gpu", "card-added", "Another GPU is watched as a card of its own: " + other.Name);
+        }
+        _settings.CardsConfigured = true;
+        // With other GPUs on cards of their own, the main card must keep its GPU by UUID: should NVML's order change,
+        // the index could land on a GPU another card has.
+        if (_settings.GpuId.Length == 0) _settings.GpuId = mainUuid;
+        ApplySettings(); // saves, and starts the new watchers
+    }
+
+    /// <summary>The main card's label once there are several cards.</summary>
+    private string MainLabel =>
+        CardWatch.LabelFor(_mainGpuName, _poller?.Serial is { Length: > 0 } serial ? serial : _settings.WireViewSerial, "Main");
+
     // ===== Auto shutdown =====
-    private void EvaluateShutdown(bool deviceFresh, bool gpuFresh)
+    private void EvaluateShutdown(bool deviceFresh, bool gpuFresh, CardWatch? extra = null, bool extraDeviceFresh = false, bool extraGpuFresh = false)
     {
         var cfg = _settings.Shutdown;
         var now = DateTime.Now;
         // A GPU reading older than a few polls is stale (driver hiccup); don't let it keep a rule alive.
         var gpu = _lastGpu != null && (now - _lastGpu.Timestamp).TotalSeconds < 10 ? _lastGpu : null;
         var result = _shutdown.Evaluate(_last, gpu, now, cfg, deviceFresh, gpuFresh);
+        if (_extras.Count > 0)
+        {
+            result = CardWatch.Tag(result, MainLabel, "");
+            var all = new List<PendingRule>(result.Pending);
+            var triggered = result.Triggered;
+            foreach (var w in _extras)
+            {
+                // Every card's timers run on each call so their gap and grace checks happen; only the card that read counts it as fresh.
+                var r = w.EvaluateRules(now, cfg, w == extra && extraDeviceFresh, w == extra && extraGpuFresh);
+                all.AddRange(r.Pending);
+                triggered ??= r.Triggered;
+            }
+            result = new ShutdownEvaluation(all, triggered);
+        }
         _pending = result.Pending;
 
         var next = _pending.OrderBy(p => p.Remaining).FirstOrDefault();
         _window?.ShowShutdownPending(next, Math.Max(0, _pending.Count - 1));
+        foreach (var win in _cardWidgets.Values) win.ShowShutdownPending(next, Math.Max(0, _pending.Count - 1));
 
         // Tell the user once when a rule starts counting down (matters when the widget is hidden).
         foreach (var p in _pending)
         {
-            if (!_notifiedPending.Contains(p.Rule))
+            if (!_notifiedPending.Contains((p.Rule, p.Card)))
                 AppLog.Warn("shutdown", "pending", "Shutdown rule counting down: " + p.Condition, ("rule", p.Rule), ("remaining", p.Remaining.ToString(@"m\:ss")));
-            if (_notifiedPending.Add(p.Rule) && _tray != null)
+            if (_notifiedPending.Add((p.Rule, p.Card)) && _tray != null)
                 _tray.ShowBalloonTip(8000, Loc.T("Auto shutdown pending"),
                     p.Condition + ". " + Loc.F("The PC shuts down in {0} unless it clears.", ShutdownMonitor.Minutes(p.Remaining.TotalMinutes)) + " " +
                     Loc.T("Cancel from the widget or tray menu."), Forms.ToolTipIcon.Warning);
         }
-        foreach (var r in _notifiedPending.Where(r => _pending.All(p => p.Rule != r)).ToList())
-            AppLog.Info("shutdown", "cleared", "Shutdown rule no longer counting down", ("rule", r));
-        _notifiedPending.RemoveWhere(r => _pending.All(p => p.Rule != r));
+        foreach (var r in _notifiedPending.Where(r => _pending.All(p => (p.Rule, p.Card) != r)).ToList())
+            AppLog.Info("shutdown", "cleared", "Shutdown rule no longer counting down", ("rule", r.Rule));
+        _notifiedPending.RemoveWhere(r => _pending.All(p => (p.Rule, p.Card) != r));
 
         // Condition cleared during the on-screen countdown: stand down.
-        if (_countdown != null && _countdownRule is ShutdownRule cr && _pending.All(p => p.Rule != cr))
+        if (_countdown != null && _countdownRule is { } cr && _pending.All(p => (p.Rule, p.Card) != cr))
         {
             PcShutdown.Log(_settings.LogFolder, "Countdown aborted: condition cleared");
             AppLog.Info("shutdown", "countdown-aborted", "Countdown aborted: condition cleared");
@@ -768,13 +1440,13 @@ public partial class App : System.Windows.Application, ISettingsHost
 
         PcShutdown.Log(folder, "Countdown started: " + reason);
         AppLog.Warn("shutdown", "countdown", "Shutdown countdown started: " + reason, ("seconds", cfg.CountdownSeconds));
-        _countdownRule = p.Rule;
+        _countdownRule = (p.Rule, p.Card);
         _countdown = new ShutdownCountdownWindow(reason, cfg.CountdownSeconds, test: false);
         _countdown.Elapsed += () => { _countdown = null; Execute(reason); };
         _countdown.Cancelled += () =>
         {
             _countdown = null;
-            _shutdown.Suppress(new[] { p.Rule });
+            SuppressRule(p);
             StandDownService(); // in case the service started meanwhile and is timing the same rule
             PcShutdown.Log(folder, "Cancelled by user: " + reason);
             AppLog.Info("shutdown", "cancelled", "Shutdown cancelled by user: " + reason);
@@ -792,6 +1464,13 @@ public partial class App : System.Windows.Application, ISettingsHost
         }
     }
 
+    /// <summary>Stops one rule on the card it is on until its condition clears.</summary>
+    private void SuppressRule(PendingRule p)
+    {
+        if (p.Card.Length == 0) _shutdown.Suppress(new[] { p.Rule });
+        else _extras.FirstOrDefault(w => w.Card.Id == p.Card)?.Rules.Suppress(new[] { p.Rule });
+    }
+
     /// <summary>Windows refused (e.g. a restart is already scheduled): warn, and try again in a minute if the rule still holds.</summary>
     private void OnShutdownFailed(string message)
     {
@@ -805,8 +1484,10 @@ public partial class App : System.Windows.Application, ISettingsHost
     {
         bool hadSomething = _pending.Count > 0 || _countdown != null || _deferredToService;
         // Every rule that is timing here, including one in a brief dip that is not shown as pending.
-        var rules = _shutdown.SuppressActive().Union(_pending.Select(p => p.Rule)).ToList();
+        var rules = _shutdown.SuppressActive().Union(_pending.Where(p => p.Card.Length == 0).Select(p => p.Rule)).ToList();
         _shutdown.Suppress(rules);
+        foreach (var w in _extras)
+            w.Rules.Suppress(w.Rules.SuppressActive().Union(_pending.Where(p => p.Card == w.Card.Id).Select(p => p.Rule)).ToList());
         if (hadSomething)
         {
             PcShutdown.Log(_settings.LogFolder, "Pending shutdown cancelled by user: " + string.Join("; ", _pending.Select(p => p.Condition)));
@@ -816,6 +1497,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         _notifiedPending.Clear();
         _deferredToService = false;
         _window?.ShowShutdownPending(null, 0);
+        foreach (var win in _cardWidgets.Values) win.ShowShutdownPending(null, 0);
         _countdown?.Close(); // raises Cancelled, which suppresses the triggering rule too
         if (hadSomething || ServiceManager.IsInstalled()) StandDownService();
         RefreshMenu();
@@ -877,18 +1559,36 @@ public partial class App : System.Windows.Application, ISettingsHost
     /// Brings the alert up to date with the device's faults and the user's own rules. Called for every
     /// reading of the device or the GPU, and when the device goes away.
     /// </summary>
-    private void UpdateAlerts(bool deviceFresh, bool gpuFresh)
+    private void UpdateAlerts(bool deviceFresh, bool gpuFresh, CardWatch? extra = null, bool extraDeviceFresh = false, bool extraGpuFresh = false)
     {
         var now = DateTime.Now;
         // A GPU reading older than a few polls is stale (driver hiccup); don't let it keep an alert alive.
         var gpu = _lastGpu != null && (now - _lastGpu.Timestamp).TotalSeconds < 10 ? _lastGpu : null;
         var before = _raised;
-        _raised = _customAlerts.Evaluate(_last, gpu, now, _settings.CustomAlerts, deviceFresh, gpuFresh);
-        _window?.SetAlertedTemps(AlertMonitor.AlertedTemps(_raised, _settings.CustomAlerts, _last));
+        var mine = _customAlerts.Evaluate(_last, gpu, now, _settings.CustomAlerts, deviceFresh, gpuFresh);
+        _window?.SetAlertedTemps(AlertMonitor.AlertedTemps(mine, _settings.CustomAlerts, _last)); // the cells shown are the main card's
+        if (_extras.Count > 0)
+        {
+            string label = MainLabel;
+            mine = mine.Select(a => a with { Text = label + ": " + a.Text }).ToList();
+        }
+        var perCard = _extras.Select(w => (Card: w, Raised: w.EvaluateAlerts(now, _settings.CustomAlerts, w == extra && extraDeviceFresh, w == extra && extraGpuFresh))).ToList();
+        foreach (var (w, raised) in perCard)
+        {
+            if (!_cardWidgets.TryGetValue(w, out var win)) continue;
+            // The card's alert ids are "card/rule": the rule's own id finds the rule.
+            string prefix = w.Card.Id + "/";
+            var own = raised.Select(a => a.Id.StartsWith(prefix, StringComparison.Ordinal) ? a with { Id = a.Id[prefix.Length..] } : a).ToList();
+            win.SetAlertedTemps(AlertMonitor.AlertedTemps(own, _settings.CustomAlerts, w.Last));
+        }
+        _raised = _extras.Count == 0 ? mine : mine.Concat(perCard.SelectMany(p => p.Raised)).ToList();
 
         // A fault stays what it was while the device is away: it has not been seen to clear.
         ushort active = _faultStatus;
-        var keys = SensorSnapshot.Decode(active).Select(AlertTracker.FaultKey).Concat(_raised.Select(a => AlertTracker.RuleKey(a.Id))).ToList();
+        // The other meters' faults are read once: their pollers may change them while this runs.
+        var others = _extras.Select(w => (Card: w, Faults: w.FaultStatus)).ToList();
+        var keys = SensorSnapshot.Decode(active).Select(AlertTracker.FaultKey).Concat(_raised.Select(a => AlertTracker.RuleKey(a.Id)))
+            .Concat(others.SelectMany(o => SensorSnapshot.Decode(o.Faults).Select(f => o.Card.Card.Id + "/" + AlertTracker.FaultKey(f)))).ToList();
         var change = _alerts.Update(keys);
 
         ushort fresh = 0;
@@ -899,6 +1599,16 @@ public partial class App : System.Windows.Application, ISettingsHost
         _lastLoggedFaults = active;
         if (fresh != 0 && _settings.Notify && _tray != null)
             _tray.ShowBalloonTip(5000, Loc.T("WireView fault"), Names(fresh), Forms.ToolTipIcon.Warning);
+        foreach (var (w, faults) in others)
+        {
+            ushort wf = 0;
+            foreach (var f in SensorSnapshot.Decode(faults))
+                if (change.Fresh.Contains(w.Card.Id + "/" + AlertTracker.FaultKey(f))) wf |= (ushort)(1 << (int)f);
+            if (wf == 0) continue;
+            AppLog.Warn("fault", "raised", $"Fault reported ({w.Label}): " + Names(wf), ("status", $"0x{faults:X4}"), ("card", w.Card.Id));
+            if (_settings.Notify && _tray != null)
+                _tray.ShowBalloonTip(5000, Loc.T("WireView fault"), w.Label + ": " + Names(wf), Forms.ToolTipIcon.Warning);
+        }
 
         foreach (var a in _raised.Where(a => change.Fresh.Contains(AlertTracker.RuleKey(a.Id))))
         {
@@ -913,12 +1623,13 @@ public partial class App : System.Windows.Application, ISettingsHost
 
         if (change.Unacknowledged)
         {
-            string message = AlertMessage(active);
+            string message = AlertMessage(active, others);
             if (!_alerting) StartAlert(message, raise: true);
             else if (message != _alertMessage)
             {
                 _alertMessage = message;
                 _window?.ShowAlert(message, _settings.FlashWidget);
+                foreach (var win in _cardWidgets.Values) win.ShowAlert(message, _settings.FlashWidget);
                 _alert.SetMessage(AlertTitle, message);
             }
         }
@@ -929,11 +1640,13 @@ public partial class App : System.Windows.Application, ISettingsHost
     }
 
     /// <summary>Everything that is alerting: the faults, then the user's own alerts.</summary>
-    private string AlertMessage(ushort faults) =>
-        string.Join(", ", SensorSnapshot.Decode(faults).Select(SensorSnapshot.Describe).Concat(_raised.Select(a => a.Text)));
+    private string AlertMessage(ushort faults, IReadOnlyList<(CardWatch Card, ushort Faults)> others) =>
+        string.Join(", ", SensorSnapshot.Decode(faults).Select(SensorSnapshot.Describe)
+            .Concat(others.SelectMany(o => SensorSnapshot.Decode(o.Faults).Select(f => o.Card.Label + ": " + SensorSnapshot.Describe(f))))
+            .Concat(_raised.Select(a => a.Text)));
 
     /// <summary>What the screen flash is headed: a device fault (or the test of one), or only the user's own alerts.</summary>
-    private string AlertTitle => _testing || _faultStatus != 0 || _raised.Count == 0 ? Loc.T("WIREVIEW FAULT") : Loc.T("ALERT");
+    private string AlertTitle => _testing || (_faultStatus != 0 || _extras.Any(w => w.FaultStatus != 0)) || _raised.Count == 0 ? Loc.T("WIREVIEW FAULT") : Loc.T("ALERT");
 
     private void StartAlert(string message, bool raise)
     {
@@ -941,11 +1654,17 @@ public partial class App : System.Windows.Application, ISettingsHost
         _alertMessage = message;
         _window?.HideAlert();
         _window?.ShowAlert(message, _settings.FlashWidget);
+        foreach (var win in _cardWidgets.Values)
+        {
+            win.HideAlert();
+            win.ShowAlert(message, _settings.FlashWidget);
+        }
         _alert.Start(AlertTitle, message, _settings.FlashScreen, _settings.SoundAlarm, _settings.AlarmVolume);
         // Screen flash, alarm and notification work with the widget hidden (tray only);
         // this option additionally un-hides and raises the widget.
         if (raise && _settings.BringToFront && _window != null)
         {
+            WantMainWidget(); // as with AmpTray hidden: the alert brings card 1's widget back, and it stays
             if (!_window.Shown) SetVisible(true);
             _window.BringToFront();
         }
@@ -958,6 +1677,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         _testing = false;
         _testTimer?.Stop();
         _window?.HideAlert();
+        foreach (var win in _cardWidgets.Values) win.HideAlert();
         _alert.Stop();
         RefreshMenu();
     }
@@ -1029,6 +1749,98 @@ public partial class App : System.Windows.Application, ISettingsHost
 
     private static string Names(ushort bits) => string.Join(", ", SensorSnapshot.Decode(bits).Select(SensorSnapshot.Describe));
 
+    // ===== In-game overlay (RivaTuner Statistics Server) =====
+
+    /// <summary>At most this often is the overlay text written: twice a second, whatever the number of cards and their refresh rate.</summary>
+    private static readonly TimeSpan OverlayInterval = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    /// Starts or stops the overlay with its setting. On: a timer writes the text (only when it changed), also while the
+    /// widget is hidden, and takes the slot again when RivaTuner is started later. Off: our text is taken away, once.
+    /// </summary>
+    private void ApplyOverlay()
+    {
+        bool on = _settings.OverlayEnabled && !_overlayClosed;
+        if (on)
+        {
+            if (_overlayTimer == null)
+            {
+                _overlayTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = OverlayInterval };
+                _overlayTimer.Tick += (_, _) => UpdateOverlay();
+            }
+            if (!_overlayOn) AppLog.Info("overlay", "on", "In-game overlay on");
+            _overlayUsed = true;
+            _overlayTimer.Start(); // the first text goes out with the first tick
+        }
+        else if (_overlayOn || !_overlayChecked)
+        {
+            _overlayTimer?.Stop();
+            if (_overlayOn) AppLog.Info("overlay", "off", "In-game overlay off");
+            // Also once at start-up while it is off: a slot left by a run that crashed is cleared. That look only reads
+            // RivaTuner's memory unless such a slot is there, and logs nothing.
+            _overlay.Release(quiet: !_overlayOn);
+        }
+        _overlayOn = on;
+        _overlayChecked = true;
+    }
+
+    /// <summary>Takes our text out of the games for good (exit).</summary>
+    private void CloseOverlay()
+    {
+        _overlayClosed = true;
+        try { _overlayTimer?.Stop(); } catch { /* from the exit thread: the timer belongs to the UI thread, which is gone */ }
+        // Only a run that had the overlay on can have a slot: the start-up look cleared any older one.
+        if (_overlayUsed) _overlay.Release();
+    }
+
+    private void UpdateOverlay()
+    {
+        if (!_overlayOn || _overlayClosed) return;
+        _overlay.TryWrite(OverlayContent());
+        if (_overlayClosed) _overlay.Release(); // the process began to exit meanwhile
+    }
+
+    /// <summary>What the overlay shows now: the same readings, alert and countdown as the widgets.</summary>
+    private string OverlayContent()
+    {
+        var s = _settings;
+        var now = DateTime.Now;
+        // As for the rules and alerts: a GPU reading older than a few polls is stale.
+        GpuSnapshot? Fresh(GpuSnapshot? g) => g != null && (now - g.Timestamp).TotalSeconds < 10 ? g : null;
+
+        // Card 1, then the other cards that have a widget. With one line there is no label.
+        var shown = _extras.Where(w => w.Card.Shows).ToList();
+        var cards = new List<Overlay.OverlayCard>
+        {
+            Overlay.OverlayCard.From(shown.Count > 0 ? MainLabel : "", _mainMeterless ? null : _last, Fresh(_lastGpu), hasMeter: !_mainMeterless),
+        };
+        cards.AddRange(shown.Select(w => Overlay.OverlayCard.From(w.Label, w.Last, Fresh(w.LastGpu), w.HasDevice)));
+
+        var theme = Theme.Resolve(s);
+        var defaults = new Overlay.OverlayColors();
+        var colors = defaults with
+        {
+            Warning = Overlay.OverlayColors.Hex(theme.Warning, defaults.Warning),
+            Critical = Overlay.OverlayColors.Hex(theme.Critical, defaults.Critical),
+        };
+        var options = new Overlay.OverlayOptions(s.OverlayWires == Settings.OverlayWiresAll, s.OverlayTemp, s.OverlayGpuTemp);
+        var next = _pending.OrderBy(p => p.Remaining).FirstOrDefault();
+        return Overlay.OverlayText.Build(cards, options, OverlayAlerts(), _countdown?.SecondsLeft, colors,
+            next == null ? null : (next.Remaining, next.Condition));
+    }
+
+    /// <summary>One title per thing that is alerting, while the alert runs (until it is acknowledged or over), as on the widget's banner.</summary>
+    private List<string> OverlayAlerts()
+    {
+        if (!_alerting) return new List<string>();
+        if (_testing) return new List<string> { _alertMessage };
+        return SensorSnapshot.Decode(_faultStatus).Select(SensorSnapshot.Describe)
+            .Concat(_extras.SelectMany(w => SensorSnapshot.Decode(w.FaultStatus).Select(f => w.Label + ": " + SensorSnapshot.Describe(f))))
+            .Concat(_raised.Select(a => a.Text)).ToList();
+    }
+
+    public Overlay.RtssState OverlayState => _overlay.Probe();
+
     // ===== Window placement =====
     private void PlaceWindow()
     {
@@ -1064,8 +1876,23 @@ public partial class App : System.Windows.Application, ISettingsHost
     {
         _settings.View = Ui.ViewModes.Normalize(view);
         if (_settings.View == Ui.ViewModes.FullScreen) _settings.FullScreenMonitor = screen ?? "";
+        _settings.MainWidgetShown = true; // a view is chosen for card 1's widget: it is wanted
         ApplySettings();
         if (_window?.Shown != true) SetVisible(true);
+    }
+
+    /// <summary>Card 1's widget is switched off (its page in Settings; only with other cards).</summary>
+    private bool MainOff => !_settings.MainWidgetShows;
+
+    /// <summary>Whether AmpTray is on screen as the show/hide toggles mean it: card 1's widget, or with that switched off, the other cards' widgets.</summary>
+    private bool AppShown => MainOff ? _settings.Visible : _window?.Shown ?? false;
+
+    /// <summary>Card 1's widget is asked for (a view chosen, AmpTray started again, an alert that raises it): its switch goes back on.</summary>
+    private void WantMainWidget()
+    {
+        if (_settings.MainWidgetShown) return;
+        _settings.MainWidgetShown = true;
+        ApplySettings(); // saves, shows it when AmpTray is shown, and the switch in Settings follows
     }
 
     public Ui.HotkeyController Hotkey => _hotkey!;
@@ -1074,23 +1901,26 @@ public partial class App : System.Windows.Application, ISettingsHost
     private void ToggleByHotkey()
     {
         if (_window == null) return;
-        SetVisible(!_window.Shown, quietly: true);
+        SetVisible(!AppShown, quietly: true);
     }
 
+    /// <summary>Shows or hides AmpTray: every card's widget that is switched on, card 1's among them.</summary>
     private void SetVisible(bool visible, bool quietly = false)
     {
         if (_window == null) return;
-        if (!visible) _window.Conceal();
+        if (!visible || MainOff) _window.Conceal();
         else if (quietly) _window.RevealQuietly();
         else _window.Reveal();
         _settings.Visible = visible;
         _settings.Save();
+        ShowCardWidgets();
         RefreshMenu();
     }
 
     private void UpdateRecording()
     {
         _window?.SetRecording(_settings.LogEnabled, LogStatus);
+        foreach (var win in _cardWidgets.Values) win.SetRecording(_settings.LogEnabled, LogStatus);
     }
 
     // ===== Tray =====
@@ -1107,19 +1937,30 @@ public partial class App : System.Windows.Application, ISettingsHost
 
         _ackItem = Item("", Acknowledge);
         _clearFaultsItem = Item("", ClearDeviceFaults);
-        _showItem = Item("", () => SetVisible(!(_window?.Shown ?? false)));
-        _expandedItem = Item("", () => { _settings.Expanded = !_settings.Expanded; ApplySettings(); });
+        _showItem = Item("", () => SetVisible(!AppShown));
+        _expandedItem = Item("", () =>
+        {
+            if (_menuCard is { } card) { ToggleCardExpanded(card); RefreshMenu(); } // as the widget's own button
+            else { _settings.Expanded = !_settings.Expanded; ApplySettings(); }
+        });
 
         _viewMenu = new Forms.ToolStripMenuItem();
         _viewMenu.DropDownItems.Add(new Forms.ToolStripMenuItem()); // so the arrow shows; filled when the submenu opens
         _viewMenu.DropDownOpening += (_, _) => FillViewMenu();
 
         _panelsMenu = new Forms.ToolStripMenuItem();
-        _wiresItem = Item("", () => { _settings.ShowWires = !_settings.ShowWires; ApplySettings(); });
-        _tempsItem = Item("", () => { _settings.ShowTemps = !_settings.ShowTemps; ApplySettings(); });
-        _graphItem = Item("", () => { _settings.ShowGraph = !_settings.ShowGraph; ApplySettings(); });
-        _faultsItem = Item("", () => { _settings.ShowFaults = !_settings.ShowFaults; ApplySettings(); });
-        _gpuItem = Item("", () => { _settings.ShowGpu = !_settings.ShowGpu; ApplySettings(); });
+        // On the look the menu means: card 1's, or the card's own whose widget the menu was opened from.
+        Forms.ToolStripMenuItem LookItem(Action<IWidgetLook> flip) => Item("", () =>
+        {
+            if (MenuLook() is not { } look) return; // that card has been removed since
+            flip(look);
+            ApplySettings();
+        });
+        _wiresItem = LookItem(l => l.ShowWires = !l.ShowWires);
+        _tempsItem = LookItem(l => l.ShowTemps = !l.ShowTemps);
+        _graphItem = LookItem(l => l.ShowGraph = !l.ShowGraph);
+        _faultsItem = LookItem(l => l.ShowFaults = !l.ShowFaults);
+        _gpuItem = LookItem(l => l.ShowGpu = !l.ShowGpu);
         _panelsMenu.DropDownItems.AddRange(new Forms.ToolStripItem[] { _wiresItem, _tempsItem, _gpuItem, _graphItem, _faultsItem });
 
         _themeMenu = new Forms.ToolStripMenuItem();
@@ -1129,7 +1970,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             _themeMenu.DropDownItems.Add(Item(n, () => { _settings.ThemeName = n; ApplySettings(); }));
         }
 
-        _topmostItem = Item("", () => { _settings.Topmost = !_settings.Topmost; ApplySettings(); });
+        _topmostItem = LookItem(l => l.Topmost = !l.Topmost);
         _clickThroughItem = Item("", () => { _settings.ClickThrough = !_settings.ClickThrough; ApplySettings(); });
         _logItem = Item("", () => { _settings.LogEnabled = !_settings.LogEnabled; ApplySettings(); });
         _openLogItem = Item("", () => SettingsWindow.OpenLogFolder(_settings.LogFolder));
@@ -1163,15 +2004,41 @@ public partial class App : System.Windows.Application, ISettingsHost
             _exitItem,
         });
 
+        // Opened from the tray icon it means card 1, by the tray's rules; from a widget, what ShowWidgetMenu just set.
+        _menu.Opening += (_, _) =>
+        {
+            if (!_openingFromWidget) { _menuCard = null; _menuFromWidget = false; }
+            _openingFromWidget = false;
+            RefreshMenu();
+        };
+
         _tray = new Forms.NotifyIcon { ContextMenuStrip = _menu, Visible = true };
         _tray.MouseClick += (_, e) =>
         {
-            if (e.Button == Forms.MouseButtons.Left) SetVisible(!(_window?.Shown ?? false));
+            if (e.Button == Forms.MouseButtons.Left) SetVisible(!AppShown);
         };
         ApplyMenuTexts();
         RefreshMenu();
         UpdateTray();
     }
+
+    /// <summary>A widget's right-click menu: the shared menu, meaning that widget's card (null = card 1).</summary>
+    private void ShowWidgetMenu(CardWatch? card)
+    {
+        if (_menu == null) return;
+        _menuCard = card;
+        _menuFromWidget = true;
+        _openingFromWidget = true;
+        RefreshMenu();
+        _menu.Show(Forms.Cursor.Position);
+        _openingFromWidget = false; // Opening has run by now; if it did not, the next opening is not taken for this one
+    }
+
+    /// <summary>
+    /// The look the menu's panel and on-top items change: card 1's, or the stored look of the card whose widget the menu
+    /// was opened from. Null when that card is no longer in the settings, so that nothing of card 1's is changed for it.
+    /// </summary>
+    private IWidgetLook? MenuLook() => _menuCard == null ? _settings : StoredCard(_menuCard) is { } c ? _settings.LookOf(c) : null;
 
     /// <summary>Floating widget, window or full screen; with several screens, also which one to fill.</summary>
     private void FillViewMenu()
@@ -1237,21 +2104,32 @@ public partial class App : System.Windows.Application, ISettingsHost
         var s = _settings;
         _ackItem!.Visible = _alerting;
         _clearFaultsItem!.Visible = _canClear;
-        _showItem!.Checked = _window?.Shown ?? s.Visible;
-        _expandedItem!.Checked = s.Expanded;
-        _wiresItem!.Checked = s.ShowWires;
-        _tempsItem!.Checked = s.ShowTemps;
-        _graphItem!.Checked = s.ShowGraph;
-        _faultsItem!.Checked = s.ShowFaults;
-        _gpuItem!.Checked = s.ShowGpu;
+        // With card 1's widget switched off the item shows and hides the other cards' widgets, and says so.
+        _showItem!.Text = MainOff ? Loc.T("Show widgets") : Loc.T("Show widget");
+        _showItem.Checked = MainOff ? s.Visible : _window?.Shown ?? s.Visible;
+        // What acts on one widget's look only (layout, panels, on top) is offered where there is one widget to mean: opened
+        // from a widget always (and it means that widget's card), from the tray while there is one card (with other cards,
+        // each card's page in Settings has them too).
+        bool perWidget = s.ExtraCards.Count == 0 || _menuFromWidget;
+        IWidgetLook look = _menuCard == null ? s : LookOf(_menuCard);
+        _expandedItem!.Visible = perWidget;
+        _panelsMenu!.Visible = perWidget;
+        _topmostItem!.Visible = perWidget;
+        _expandedItem.Checked = _menuCard == null ? s.Expanded : StoredCard(_menuCard)?.Expanded ?? _menuCard.Card.Expanded;
+        _wiresItem!.Checked = look.ShowWires;
+        _tempsItem!.Checked = look.ShowTemps;
+        _graphItem!.Checked = look.ShowGraph;
+        _faultsItem!.Checked = look.ShowFaults;
+        _gpuItem!.Checked = look.ShowGpu;
         foreach (Forms.ToolStripMenuItem t in _themeMenu!.DropDownItems) t.Checked = (string?)t.Tag == s.ThemeName;
-        _topmostItem!.Checked = s.Topmost;
+        _topmostItem!.Checked = look.Topmost;
         _clickThroughItem!.Checked = s.ClickThrough;
         _logItem!.Checked = s.LogEnabled;
         _armItem!.Checked = s.Shutdown.Enabled;
         _cancelShutdownItem!.Visible = _pending.Count > 0 || _countdown != null || _deferredToService;
         _updateItem!.Visible = _update != null;
         if (_update != null) _updateItem.Text = Loc.F("Update available: {0}", _update.Tag);
+        RefreshCardItems();
     }
 
     private DateTime _trayStamp = DateTime.MinValue;
@@ -1264,17 +2142,21 @@ public partial class App : System.Windows.Application, ISettingsHost
         if (!force && (DateTime.UtcNow - _trayStamp).TotalSeconds < 2) return;
         _trayStamp = DateTime.UtcNow;
 
+        // The main card has no fault but another card's meter has: the fault line names that card.
+        var faulty = _extras.FirstOrDefault(w => w.FaultStatus != 0);
+        string? otherFault = faulty == null ? null : Loc.T("FAULT:") + " " + faulty.Label + ": " + Names(faulty.FaultStatus);
         string text;
         if (_last == null)
         {
             text = "WireView: " + Loc.T("searching for device…");
+            if (otherFault != null) text += "\n" + otherFault;
         }
         else
         {
             var s = _last;
             string temp = double.IsNaN(s.MaxTempC) ? "" : $" · {s.MaxTempC:0.0} °C";
             string faults = s.HasActiveFault ? Loc.T("FAULT:") + " " + Names(s.FaultStatus)
-                : s.HasLoggedFault ? Loc.T("Faults logged earlier") : Loc.T("No faults");
+                : otherFault ?? (s.HasLoggedFault ? Loc.T("Faults logged earlier") : Loc.T("No faults"));
             text = "WireView: " + Loc.F("{0} W · peak wire {1} A", s.TotalPowerW.ToString("0"), s.MaxPinCurrentA.ToString("0.00")) + temp + "\n" + faults;
         }
         if (_lastGpu is GpuSnapshot g)

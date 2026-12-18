@@ -12,6 +12,7 @@ public partial class App : ISettingsHost
     {
         if (_settingsWindow != null)
         {
+            _settingsWindow.GoTo(page);
             _settingsWindow.Activate();
             return;
         }
@@ -31,12 +32,24 @@ public partial class App : ISettingsHost
 
     public (double Gain, bool FewerPanelsHelp)? WindowTextSize => _window?.WindowTextSize;
 
-    private void ApplyTextSize() =>
-        _window?.SetTextScale(Math.Clamp(_settings.TextScale, Settings.MinTextScale, Settings.MaxTextScale),
-            Math.Clamp(_settings.WindowTextScale, Settings.MinTextScale, Settings.MaxTextScale));
+    /// <summary>Card 1's widget, and every other card's with its own text size.</summary>
+    private void ApplyTextSize()
+    {
+        double window = Math.Clamp(_settings.WindowTextScale, Settings.MinTextScale, Settings.MaxTextScale);
+        _window?.SetTextScale(Math.Clamp(_settings.TextScale, Settings.MinTextScale, Settings.MaxTextScale), window);
+        foreach (var (w, win) in _cardWidgets) win.SetTextScale(CardScale(w), window);
+    }
 
-    private void ApplyOpacity() =>
+    /// <summary>Card 1's widget, and every other card's with its own opacity.</summary>
+    private void ApplyOpacity()
+    {
         _window?.SetOpacity(Math.Clamp(_settings.Opacity, Settings.MinOpacity, 1.0), _settings.OpaqueOnHover);
+        foreach (var (w, win) in _cardWidgets)
+        {
+            var look = LookOf(w);
+            win.SetOpacity(Math.Clamp(look.Opacity, Settings.MinOpacity, 1.0), look.OpaqueOnHover);
+        }
+    }
 
     /// <summary>Turns the systemd service on or off through pkexec (password prompt).</summary>
     public bool SetServiceInstalled(bool on)
