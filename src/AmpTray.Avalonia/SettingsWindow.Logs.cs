@@ -41,6 +41,7 @@ public partial class SettingsWindow
     private TextBlock? _logCount;
     private WrapPanel? _logSources;
     private bool _logAtBottom = true;
+    private bool _logServiceClearFailed;
     private Action? _logWrittenHandler;
     private EventHandler<SizeChangedEventArgs>? _pageSized;
 
@@ -85,7 +86,7 @@ public partial class SettingsWindow
 
         var service = Switch(_logIncludeService, Labelled(Loc.T("Include service log"), null));
         service.Margin = new Thickness(0, 0, 0, 8);
-        service.Click += (_, _) => { _logIncludeService = service.IsChecked == true; ReloadLogs(); };
+        service.Click += (_, _) => { _logIncludeService = service.IsChecked == true; _logServiceClearFailed = false; ReloadLogs(); };
         Page.Children.Add(service);
 
         // The list itself: virtualised rows, newest last.
@@ -111,7 +112,15 @@ public partial class SettingsWindow
         var buttons = new StackPanel { Orientation = Orientation.Horizontal };
         var open = Pill(Loc.T("Open log folder"), () => OpenFolder(Settings.AppDataFolder));
         open.Padding = new Thickness(12, 4, 12, 5);
-        var clear = Pill(Loc.T("Clear widget log"), () => { AppLog.Current.Clear(); AppLog.Info("app", "log-cleared", "Event log cleared from Settings"); ReloadLogs(); });
+        var clear = Pill(Loc.T("Clear log"), () =>
+        {
+            bool withService = _logIncludeService;
+            bool serviceFailed = withService && !EventLog.TryDelete(AppLog.ServiceLogPath);
+            AppLog.Current.Clear();
+            AppLog.Info("app", "log-cleared", "Event log cleared from Settings", ("service log", withService ? (serviceFailed ? "not cleared" : "cleared") : "not shown"));
+            _logServiceClearFailed = serviceFailed;
+            ReloadLogs();
+        });
         clear.Padding = new Thickness(12, 4, 12, 5);
         clear.Margin = new Thickness(8, 0, 0, 0);
         buttons.Children.Add(open);
@@ -149,6 +158,7 @@ public partial class SettingsWindow
         _serviceLog = null;
         _logEvents.Clear();
         _logAtBottom = true;
+        _logServiceClearFailed = false;
     }
 
     private double LogListHeight() => Math.Max(220, PageScroll.Viewport.Height - 236);
@@ -218,6 +228,7 @@ public partial class SettingsWindow
         _logCount.Text = matching.Count == 0
             ? Loc.T("No events match the filter.")
             : Loc.F("{0} of {1} events", matching.Count, _logEvents.Count) + (shown.Count < matching.Count ? "  ·  " + Loc.F("Showing the newest {0}", shown.Count) : "");
+        if (_logServiceClearFailed && _logIncludeService) _logCount.Text = Loc.T("The service log could not be cleared") + "  ·  " + _logCount.Text;
         if (_logAtBottom) Dispatcher.UIThread.Post(() => _logScroll?.ScrollToEnd(), DispatcherPriority.Background);
     }
 

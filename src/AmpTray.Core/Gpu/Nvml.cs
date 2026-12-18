@@ -39,7 +39,7 @@ internal static class Nvml
     public const int ThresholdShutdown = 0, ThresholdSlowdown = 1;
     public const int ClockGraphics = 0, ClockSm = 1, ClockMem = 2;
     public const int PcieTx = 0, PcieRx = 1;
-    public const uint FieldMemoryTemp = 180; // NVML_FI_DEV_MEMORY_TEMP
+    public const uint FieldMemoryTemp = 82; // NVML_FI_DEV_MEMORY_TEMP (nvml.h)
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Utilization { public uint Gpu, Memory; }

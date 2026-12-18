@@ -44,6 +44,20 @@ public static class ServiceManager
         }
     }
 
+    /// <summary>True when the service is fully stopped or not installed.</summary>
+    private static bool IsStopped()
+    {
+        try
+        {
+            using var sc = new ServiceController(Name);
+            return sc.Status == ServiceControllerStatus.Stopped;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
     /// <summary>IsRunning, re-checked at most every 10 s (called from the widget's sample loop).</summary>
     public static bool IsRunningCached()
     {
@@ -74,10 +88,18 @@ public static class ServiceManager
 
             string exe = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot determine the executable path.");
             string bin = $"\\\"{exe}\\\" /service";
-            if (IsInstalled())
-                Check(Run("sc.exe", $"config {Name} binPath= \"{bin}\" start= auto DisplayName= \"{DisplayName}\" obj= LocalSystem"));
-            else
-                Check(Run("sc.exe", $"create {Name} binPath= \"{bin}\" start= auto DisplayName= \"{DisplayName}\" obj= LocalSystem"));
+            // 1072 = ERROR_SERVICE_MARKED_FOR_DELETE: an uninstall just before (installer upgrade) has not finished.
+            const int MarkedForDelete = 1072;
+            (int Code, string Output) result = default;
+            for (int attempt = 0; attempt < 15; attempt++)
+            {
+                result = IsInstalled()
+                    ? Run("sc.exe", $"config {Name} binPath= \"{bin}\" start= auto DisplayName= \"{DisplayName}\" obj= LocalSystem")
+                    : Run("sc.exe", $"create {Name} binPath= \"{bin}\" start= auto DisplayName= \"{DisplayName}\" obj= LocalSystem");
+                if (result.Code != MarkedForDelete) break;
+                Thread.Sleep(1000);
+            }
+            Check(result);
             Run("sc.exe", $"description {Name} \"{Description}\"");
             Run("sc.exe", $"failure {Name} reset= 86400 actions= restart/5000/restart/30000/restart/60000");
             // Let signed-in users start and stop the service (installer upgrades and the widget), not reconfigure it.
@@ -100,8 +122,11 @@ public static class ServiceManager
         {
             if (!IsInstalled()) return 0;
             Run("sc.exe", $"stop {Name}");
-            for (int i = 0; i < 30 && IsRunning(); i++) Thread.Sleep(500);
+            // Wait for Stopped, not just "not running": a service still in StopPending is only marked for
+            // deletion, and a reinstall right after it fails with 1072.
+            for (int i = 0; i < 60 && !IsStopped(); i++) Thread.Sleep(500);
             Check(Run("sc.exe", $"delete {Name}"));
+            for (int i = 0; i < 20 && IsInstalled(); i++) Thread.Sleep(500);
             ServiceSettings.Log("Service removed");
             return 0;
         }

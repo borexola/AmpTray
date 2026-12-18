@@ -472,6 +472,7 @@ public partial class WidgetWindow : Window
         ShutdownCancelButton.ToolTip = Loc.T("Don't shut down for this condition until it clears");
         WiresLabel.Text = Loc.T("WIRES");
         TempsLabel.Text = Loc.T("TEMPERATURES");
+        TempsSection.ToolTip = Loc.T("Measured by the WireView, not the graphics card. IN and OUT are the WireView's onboard sensors. TS1 and TS2 are its two external probe inputs.");
         GpuLabel.Text = Loc.T("GPU");
         PowerLabel.Text = Loc.T("POWER");
         FaultsLabel.Text = Loc.T("FAULTS");

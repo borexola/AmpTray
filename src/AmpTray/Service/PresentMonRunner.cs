@@ -23,6 +23,10 @@ public sealed class PresentMonRunner : IDisposable
     private Thread? _reader;
     private Timer? _publish;
     private long _lastDiag = Stopwatch.GetTimestamp();
+    private volatile bool _stopping;
+
+    /// <summary>Raised on the reader thread when PresentMon's output ends without Dispose being called.</summary>
+    public event Action? Exited;
 
     public bool Active { get; private set; }
 
@@ -43,6 +47,7 @@ public sealed class PresentMonRunner : IDisposable
     {
         try
         {
+            _stopping = false;
             var psi = new ProcessStartInfo(ExePath)
             {
                 UseShellExecute = false,
@@ -62,9 +67,9 @@ public sealed class PresentMonRunner : IDisposable
             _proc.ErrorDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) ServiceSettings.Log("PresentMon: " + e.Data); };
             _proc.BeginErrorReadLine();
             _reader = new Thread(ReadLoop) { IsBackground = true, Name = "PresentMon reader" };
-            _reader.Start();
             _publish = new Timer(_ => Publish(), null, _intervalMs, _intervalMs);
             Active = true;
+            _reader.Start();
             ServiceSettings.Log("FPS source: PresentMon (" + ExePath + ")");
         }
         catch (Exception ex)
@@ -100,6 +105,12 @@ public sealed class PresentMonRunner : IDisposable
             ServiceSettings.Log("PresentMon reader stopped: " + ex.Message);
         }
         Active = false;
+        if (_stopping) return;
+        // PresentMon died on its own: stop publishing an empty list so a fallback source can take over.
+        var publish = _publish;
+        _publish = null;
+        publish?.Dispose();
+        Exited?.Invoke();
     }
 
     private void Publish()
@@ -126,6 +137,7 @@ public sealed class PresentMonRunner : IDisposable
 
     public void Dispose()
     {
+        _stopping = true;
         Active = false;
         _publish?.Dispose();
         _publish = null;
@@ -136,7 +148,7 @@ public sealed class PresentMonRunner : IDisposable
         catch { }
         _proc?.Dispose();
         _proc = null;
-        if (_reader != null && _reader.IsAlive) _reader.Join(3000);
+        if (_reader != null && _reader.IsAlive && _reader != Thread.CurrentThread) _reader.Join(3000);
         _reader = null;
     }
 }
