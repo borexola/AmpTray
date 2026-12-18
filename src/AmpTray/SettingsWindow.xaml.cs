@@ -513,7 +513,7 @@ public partial class SettingsWindow : Window
             Style = Res("Switch"),
             IsChecked = installed,
             Content = Labelled(Loc.T("Run before anyone signs in (Windows service)"),
-                Loc.T("Keeps CSV logging and the auto-shutdown rules running from boot, with nobody signed in. Turning this on or off asks for administrator approval.")),
+                Loc.T("Needed for the FPS counter. Keeps CSV logging and the auto-shutdown rules running from boot, with nobody signed in. Turning this on or off asks for administrator approval.")),
         };
         svc.Click += (_, _) =>
         {
@@ -580,6 +580,7 @@ public partial class SettingsWindow : Window
     private TextBlock? _logCount;
     private WrapPanel? _logSources;
     private bool _logAtBottom = true;
+    private bool _logServiceClearFailed;
     private Action? _logWrittenHandler;
 
     private sealed class LogRow
@@ -618,7 +619,7 @@ public partial class SettingsWindow : Window
         Page.Children.Add(_logSources);
 
         var service = new CheckBox { Style = Res("Switch"), IsChecked = _logIncludeService, Content = Labelled(Loc.T("Include service log"), null), Margin = new Thickness(0, 0, 0, 8) };
-        service.Click += (_, _) => { _logIncludeService = service.IsChecked == true; ReloadLogs(); };
+        service.Click += (_, _) => { _logIncludeService = service.IsChecked == true; _logServiceClearFailed = false; ReloadLogs(); };
         Page.Children.Add(service);
 
         // The list itself: virtualised rows, newest last.
@@ -651,8 +652,16 @@ public partial class SettingsWindow : Window
         var buttons = new StackPanel { Orientation = Orientation.Horizontal };
         var open = new Button { Content = Loc.T("Open log folder"), Style = Res("PillButton"), Padding = new Thickness(12, 4, 12, 5) };
         open.Click += (_, _) => Open(Settings.AppDataFolder);
-        var clear = new Button { Content = Loc.T("Clear widget log"), Style = Res("PillButton"), Padding = new Thickness(12, 4, 12, 5), Margin = new Thickness(8, 0, 0, 0) };
-        clear.Click += (_, _) => { AppLog.Current.Clear(); AppLog.Info("app", "log-cleared", "Event log cleared from Settings"); ReloadLogs(); };
+        var clear = new Button { Content = Loc.T("Clear log"), Style = Res("PillButton"), Padding = new Thickness(12, 4, 12, 5), Margin = new Thickness(8, 0, 0, 0) };
+        clear.Click += (_, _) =>
+        {
+            bool withService = _logIncludeService;
+            bool serviceFailed = withService && !AmpTray.Logging.EventLog.TryDelete(AppLog.ServiceLogPath);
+            AppLog.Current.Clear();
+            AppLog.Info("app", "log-cleared", "Event log cleared from Settings", ("service log", withService ? (serviceFailed ? "not cleared" : "cleared") : "not shown"));
+            _logServiceClearFailed = serviceFailed;
+            ReloadLogs();
+        };
         buttons.Children.Add(open);
         buttons.Children.Add(clear);
         DockPanel.SetDock(buttons, Dock.Right);
@@ -687,6 +696,7 @@ public partial class SettingsWindow : Window
         _serviceLog = null;
         _logEvents.Clear();
         _logAtBottom = true;
+        _logServiceClearFailed = false;
     }
 
     private double LogListHeight() => Math.Max(220, PageScroll.ViewportHeight - 236);
@@ -761,6 +771,7 @@ public partial class SettingsWindow : Window
         _logCount.Text = matching.Count == 0
             ? Loc.T("No events match the filter.")
             : Loc.F("{0} of {1} events", matching.Count, _logEvents.Count) + (shown.Count < matching.Count ? "  ·  " + Loc.F("Showing the newest {0}", shown.Count) : "");
+        if (_logServiceClearFailed && _logIncludeService) _logCount.Text = Loc.T("The service log could not be cleared") + "  ·  " + _logCount.Text;
         if (_logAtBottom && _logScroll != null) _logScroll.ScrollToEnd();
         else if (_logAtBottom && shown.Count > 0) _logList.ScrollIntoView(_logList.Items[^1]);
     }

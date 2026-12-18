@@ -178,7 +178,7 @@
                     </StackPanel>
 
                     <!-- Temperatures -->
-                    <StackPanel x:Name="TempsSection">
+                    <StackPanel x:Name="TempsSection" Background="Transparent">
                         <Border Style="{StaticResource Divider}" />
                         <TextBlock x:Name="TempsLabel" Style="{StaticResource SectionLabel}" />
                         <UniformGrid x:Name="TempGrid" Columns="4" Rows="1" />

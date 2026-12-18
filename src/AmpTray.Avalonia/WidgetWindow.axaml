@@ -136,7 +136,7 @@
                     </StackPanel>
 
                     <!-- Temperatures -->
-                    <StackPanel Name="TempsSection">
+                    <StackPanel Name="TempsSection" Background="Transparent">
                         <Border Classes="Divider" />
                         <TextBlock Name="TempsLabel" Classes="SectionLabel" />
                         <UniformGrid Name="TempGrid" Columns="4" Rows="1" />
