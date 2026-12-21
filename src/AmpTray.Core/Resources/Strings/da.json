@@ -438,5 +438,12 @@
   "Shown in Settings, alerts and the tray menu": "Vises i Indstillinger, alarmer og proceslinjemenuen",
   "Show widgets": "Vis widgets",
   "Card 1's floating widget, window or full screen. Choosing a view under \"Show as\" in the menu turns it back on.": "Kort 1's flydende widget, vindue eller fuldskærm. Vælger du en visning under \"Vis som\" i menuen, slås den til igen.",
-  "Turn on another card's widget first.": "Slå først et andet korts widget til."
+  "Turn on another card's widget first.": "Slå først et andet korts widget til.",
+  "Draw with": "Tegn med",
+  "RivaTuner": "RivaTuner",
+  "AmpTray window (experimental)": "AmpTray-vindue (eksperimentel)",
+  "Shown above games": "Vises oven på spil",
+  "Waiting for a fullscreen game": "Venter på et spil i fuldskærm",
+  "Not available: install AmpTray with the installer and tick the overlay option": "Ikke tilgængelig: installer AmpTray med installationsprogrammet, og sæt flueben ved overlay-indstillingen",
+  "Works in borderless and most fullscreen games. For true exclusive fullscreen use RivaTuner.": "Virker i spil uden kant og i de fleste fuldskærmsspil. Brug RivaTuner til ægte eksklusiv fuldskærm."
 }

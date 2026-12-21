@@ -49,6 +49,8 @@ public interface ISettingsHost
     void ShowUpdate(UpdateInfo info);
     /// <summary>Whether RivaTuner Statistics Server is there for the in-game overlay, looked up now. Nothing is written for it.</summary>
     Overlay.RtssState OverlayState { get; }
+    /// <summary>What AmpTray's own overlay window is doing, and the error text when it failed for a reason of its own.</summary>
+    (Platform.OverlayWindowState State, string Error) OverlayWindowState { get; }
 }
 
 public partial class SettingsWindow : Window
@@ -1778,7 +1780,8 @@ public partial class SettingsWindow : Window
 
     /// <summary>
     /// The in-game overlay through RivaTuner Statistics Server (Beta): what it is, whether RivaTuner is there (looked up
-    /// again every 2 s while the page is shown), the switch, and what to show while it is on.
+    /// again every 2 s while the page is shown), the switch, and what to show while it is on. While it is on it can be
+    /// drawn by AmpTray's own overlay window instead (experimental): then that window's status takes RivaTuner's place.
     /// </summary>
     private void OverlaySection()
     {
@@ -1796,9 +1799,28 @@ public partial class SettingsWindow : Window
         hint.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
         Page.Children.Add(hint);
 
+        // AmpTray's own overlay window: what it is doing, in the place and look of RivaTuner's line.
+        var windowStatus = new TextBlock { FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 2) };
+        bool InWindow() => _s.OverlayEnabled && _s.OverlayMode == Settings.OverlayModeWindow;
+
         bool installed = false;
         void Refresh()
         {
+            if (InWindow())
+            {
+                row.Visibility = hint.Visibility = Visibility.Collapsed;
+                var (window, error) = _host.OverlayWindowState;
+                windowStatus.Text = window switch
+                {
+                    Platform.OverlayWindowState.Shown => Loc.T("Shown above games"),
+                    Platform.OverlayWindowState.Waiting => Loc.T("Waiting for a fullscreen game"),
+                    Platform.OverlayWindowState.NotAvailable => Loc.T("Not available: install AmpTray with the installer and tick the overlay option"),
+                    Platform.OverlayWindowState.Failed => error,
+                    _ => "",
+                };
+                return;
+            }
+            row.Visibility = Visibility.Visible;
             var state = _host.OverlayState;
             // The registry is read only while RivaTuner is not running.
             installed = state == Overlay.RtssState.NotRunning && Platform.RtssInstall.Find() != null;
@@ -1825,15 +1847,22 @@ public partial class SettingsWindow : Window
         _leave.Add(timer.Stop);
         Refresh();
 
-        int from = Page.Children.Count, choices = 0;
+        int from = Page.Children.Count, choices = 0, windowFrom = 0, windowTo = 0;
         void ShowChoices()
         {
             // Everything after the switch: only while the overlay is on.
             for (int i = from + 1; i < from + 1 + choices; i++)
-                Page.Children[i].Visibility = _s.OverlayEnabled ? Visibility.Visible : Visibility.Collapsed;
+                Page.Children[i].Visibility = _s.OverlayEnabled && (i < windowFrom || i >= windowTo || InWindow()) ? Visibility.Visible : Visibility.Collapsed;
+            Refresh();
         }
         Toggle(Loc.T("Show in games"), Loc.T("Alerts and the shutdown countdown are always shown while this is on."),
             () => _s.OverlayEnabled, v => { _s.OverlayEnabled = v; ShowChoices(); });
+        Segmented(Loc.T("Draw with"), new[] { (Loc.T("RivaTuner"), Settings.OverlayModeRtss), (Loc.T("AmpTray window (experimental)"), Settings.OverlayModeWindow) },
+            () => _s.OverlayMode, v => { _s.OverlayMode = v; ShowChoices(); });
+        windowFrom = Page.Children.Count;
+        Page.Children.Add(windowStatus);
+        Note(Loc.T("Works in borderless and most fullscreen games. For true exclusive fullscreen use RivaTuner."));
+        windowTo = Page.Children.Count;
         Segmented(Loc.T("Wire current"), new[] { (Loc.T("Highest"), Settings.OverlayWiresMax), (Loc.T("All six"), Settings.OverlayWiresAll) },
             () => _s.OverlayWires, v => _s.OverlayWires = v);
         Toggle(Loc.T("Hottest WireView temperature"), null, () => _s.OverlayTemp, v => _s.OverlayTemp = v);

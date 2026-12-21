@@ -106,6 +106,9 @@ public sealed class Settings : IWidgetLook
     public bool OverlayTemp { get; set; } = true;               // hottest WireView temperature
     public bool OverlayGpuTemp { get; set; } = true;
     public const string OverlayWiresMax = "max", OverlayWiresAll = "all";
+    // What draws it: "rtss" = RivaTuner; "window" = AmpTray's own overlay window (experimental; needs the installer's overlay option).
+    public string OverlayMode { get; set; } = OverlayModeRtss;
+    public const string OverlayModeRtss = "rtss", OverlayModeWindow = "window";
 
     public const double MinOpacity = 0.05;
     public const double MinTextScale = 0.7, MaxTextScale = 1.5;
@@ -205,6 +208,7 @@ public sealed class Settings : IWidgetLook
         s.ToggleHotkey = Ui.HotkeyCombo.Normalize(s.ToggleHotkey, OperatingSystem.IsWindows());
         s.HotkeyRequest = Math.Max(0, s.HotkeyRequest);
         s.OverlayWires = s.OverlayWires == OverlayWiresAll ? OverlayWiresAll : OverlayWiresMax;
+        s.OverlayMode = s.OverlayMode == OverlayModeWindow ? OverlayModeWindow : OverlayModeRtss;
         s.WindowWidth = double.IsFinite(s.WindowWidth) ? Math.Clamp(s.WindowWidth, MinWindowWidth, 20000) : 960;
         s.WindowHeight = double.IsFinite(s.WindowHeight) ? Math.Clamp(s.WindowHeight, MinWindowHeight, 20000) : 540;
         if (s.WindowLeft is double wl && !double.IsFinite(wl)) s.WindowLeft = null;

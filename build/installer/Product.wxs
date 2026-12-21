@@ -5,6 +5,8 @@
 
   Silent install with a preset language:  msiexec /i AmpTray-x.y.z-x64.msi /qn APPLANGUAGE=fr
   (APPLANGUAGE: auto | en | fr | da | pl)
+  OVERLAYWINDOW=1 also signs the in-game overlay window for this PC; OVERLAYWINDOW=0 does not. Left out: off on a first
+  install, the earlier choice on an upgrade.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
@@ -33,6 +35,19 @@
     <Property Id="APPLANGUAGE" Value="auto" Secure="yes" />
     <!-- 1 = also register the background service (runs from boot, before sign-in). INSTALLSERVICE=0 to skip. -->
     <Property Id="INSTALLSERVICE" Value="1" Secure="yes" />
+    <!-- 1 = let the in-game overlay window show above games: the installer signs AmpTray.Overlay.exe on this PC with a
+         certificate made here, which is added to this PC's trusted roots (its key is deleted at once).
+         Not set or 0 = off, the default. A checkbox is ticked while its property has any value, so there is no
+         Value="0" here, and a 0 from the command line is cleared before the dialog shows. -->
+    <Property Id="OVERLAYWINDOW" Secure="yes" />
+    <!-- The choice of the install before this one, so that an upgrade keeps it unless the command line says otherwise. -->
+    <Property Id="OVERLAYWINDOWSAVED" Secure="yes">
+      <RegistrySearch Id="OverlayWindowSaved" Root="HKLM" Key="Software\borexola\AmpTray" Name="OverlayWindow" Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty Id="OVERLAYWINDOW" Action="OverlayWindowFromSaved" Value="1" After="AppSearch" Sequence="first"
+                 Condition="NOT OVERLAYWINDOW AND OVERLAYWINDOWSAVED = &quot;#1&quot;" />
+    <SetProperty Id="OVERLAYWINDOW" Action="OverlayWindowUnticked" Value="{}" After="CostFinalize" Sequence="ui"
+                 Condition="OVERLAYWINDOW AND OVERLAYWINDOW &lt;&gt; 1" />
 
     <!-- Only AmpTray's own processes can hold its files. Restart Manager would also list unrelated
          programs (editors, IDEs) by heuristics, so it is switched off and the widget and service are
@@ -41,7 +56,7 @@
     <!-- WixQuietExec runs the command without a console window. sc stop is allowed for signed-in users by the
          service's security descriptor; taskkill ends the widget (same user). Errors are ignored (nothing running). -->
     <SetProperty Id="WixQuietExecCmdLine" Sequence="execute" Before="StopOwnProcesses"
-                 Value="&quot;[SystemFolder]cmd.exe&quot; /c sc stop AmpTray &amp; taskkill /F /IM AmpTray.exe &amp; timeout /t 2 /nobreak" />
+                 Value="&quot;[SystemFolder]cmd.exe&quot; /c sc stop AmpTray &amp; taskkill /F /IM AmpTray.exe &amp; taskkill /F /IM AmpTray.Overlay.exe &amp; timeout /t 2 /nobreak" />
     <CustomAction Id="StopOwnProcesses" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
     <!-- Second net for anything started in between. -->
     <util:CloseApplication Id="CloseWidget" Target="AmpTray.exe" CloseMessage="no"
@@ -58,6 +73,7 @@
       </Files>
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="LanguageChoice" />
+      <ComponentRef Id="OverlayWindowChoice" />
     </Feature>
 
     <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder" Guid="C4E7D1A2-9B3F-4F6E-8D2A-5E1C7B9A3F60">
@@ -74,6 +90,12 @@
                      Type="string" Value="[APPLANGUAGE]" KeyPath="yes" />
     </Component>
 
+    <!-- Remembers that the overlay window was asked for (see OVERLAYWINDOWSAVED). Gone with the product. -->
+    <Component Id="OverlayWindowChoice" Directory="INSTALLFOLDER" Guid="85FD8EFF-A802-416E-8477-9A07B0217AFB" Condition="OVERLAYWINDOW = 1">
+      <RegistryValue Root="HKLM" Key="Software\borexola\AmpTray" Name="OverlayWindow"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
     <!-- Start the widget at the end of an interactive install or upgrade. -->
     <CustomAction Id="LaunchWidget" Directory="INSTALLFOLDER"
                   ExeCommand="&quot;[INSTALLFOLDER]AmpTray.exe&quot;"
@@ -86,10 +108,52 @@
     <CustomAction Id="UninstallService" Directory="INSTALLFOLDER"
                   ExeCommand="&quot;[INSTALLFOLDER]AmpTray.exe&quot; /uninstall-service"
                   Execute="deferred" Impersonate="no" Return="ignore" />
+    <!-- In-game overlay window: the exe signs its overlay program for this PC (elevated, as SYSTEM) once the files are
+         in place. The certificate goes again before the files do, on uninstall and on the old side of an upgrade, and
+         an install without the option leaves none. A failure does not fail the install: Settings then says the
+         overlay window is not available. -->
+    <CustomAction Id="SignOverlay" Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]AmpTray.exe&quot; /sign-overlay"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="UnsignOverlay" Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]AmpTray.exe&quot; /unsign-overlay"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="UnsignOverlayNotAsked" Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]AmpTray.exe&quot; /unsign-overlay"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <!-- When Windows Installer undoes what it did (the install failed later, or was cancelled), these two undo ours.
+         A rollback action runs only then, and at the point where its place in the sequence is undone:
+         - an install that had signed the overlay leaves no certificate behind (its files go right after);
+         - an uninstall, or the removal of the old version in an upgrade, that had taken the certificate away gets
+           the overlay signed again once its files are back, so the install that stays is as it was. -->
+    <CustomAction Id="SignOverlayRollback" Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]AmpTray.exe&quot; /unsign-overlay"
+                  Execute="rollback" Impersonate="no" Return="ignore" />
+    <CustomAction Id="UnsignOverlayRollback" Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]AmpTray.exe&quot; /sign-overlay"
+                  Execute="rollback" Impersonate="no" Return="ignore" />
+    <?ifdef TestFail?>
+    <!-- Test builds only (wix build -d TestFail=1, never build.ps1): TESTFAIL=1 fails an install after the overlay is
+         signed, TESTFAIL=2 fails an uninstall after its certificate is removed, to see what a rollback leaves. -->
+    <Property Id="TESTFAIL" Secure="yes" />
+    <CustomAction Id="TestFailInstall" Directory="INSTALLFOLDER" ExeCommand="&quot;[SystemFolder]cmd.exe&quot; /c exit 1"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="TestFailUninstall" Directory="INSTALLFOLDER" ExeCommand="&quot;[SystemFolder]cmd.exe&quot; /c exit 1"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <?endif?>
     <InstallExecuteSequence>
       <Custom Action="StopOwnProcesses" After="CostFinalize" Condition="NOT REMOVE OR REMOVE=&quot;ALL&quot;" />
       <Custom Action="UninstallService" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot;" />
+      <Custom Action="UnsignOverlay" Before="UninstallService" Condition="Installed AND REMOVE=&quot;ALL&quot;" />
+      <Custom Action="UnsignOverlayRollback" Before="UnsignOverlay" Condition="Installed AND REMOVE=&quot;ALL&quot; AND OVERLAYWINDOWSAVED = &quot;#1&quot;" />
       <Custom Action="InstallService" After="InstallFiles" Condition="NOT REMOVE AND INSTALLSERVICE=1" />
+      <Custom Action="SignOverlayRollback" After="InstallService" Condition="NOT REMOVE AND OVERLAYWINDOW=1" />
+      <Custom Action="SignOverlay" After="SignOverlayRollback" Condition="NOT REMOVE AND OVERLAYWINDOW=1" />
+      <Custom Action="UnsignOverlayNotAsked" After="SignOverlay" Condition="NOT REMOVE AND NOT (OVERLAYWINDOW=1)" />
+      <?ifdef TestFail?>
+      <Custom Action="TestFailInstall" After="UnsignOverlayNotAsked" Condition="NOT REMOVE AND TESTFAIL=1" />
+      <Custom Action="TestFailUninstall" After="UnsignOverlay" Condition="Installed AND REMOVE=&quot;ALL&quot; AND TESTFAIL=2" />
+      <?endif?>
       <Custom Action="LaunchWidget" After="InstallFinalize" Condition="NOT REMOVE AND UILevel &gt; 3" />
     </InstallExecuteSequence>
 
@@ -122,20 +186,24 @@
         <Control Id="Intro" Type="Text" X="25" Y="60" Width="320" Height="30" NoPrefix="yes"
                  Text="AmpTray is an unofficial desktop widget for the Thermal Grizzly WireView Pro II, read-only unless you explicitly allow it to clear device faults. It installs to Program Files and adds a Start Menu entry." />
 
-        <Control Id="ServiceCheck" Type="CheckBox" Property="INSTALLSERVICE" CheckBoxValue="1" X="25" Y="212" Width="330" Height="17"
+        <Control Id="ServiceCheck" Type="CheckBox" Property="INSTALLSERVICE" CheckBoxValue="1" X="25" Y="190" Width="330" Height="17"
                  Text="Also run the background service (FPS counter, monitoring before sign-in)" />
-        <Control Id="Languages" Type="RadioButtonGroup" Property="APPLANGUAGE" X="40" Y="100" Width="300" Height="108">
+        <Control Id="OverlayCheck" Type="CheckBox" Property="OVERLAYWINDOW" CheckBoxValue="1" X="25" Y="208" Width="330" Height="22"
+                 Text="Allow the in-game overlay window (adds a certificate trusted for AmpTray only on this PC)" />
+        <Control Id="Languages" Type="RadioButtonGroup" Property="APPLANGUAGE" X="40" Y="96" Width="300" Height="90">
           <RadioButtonGroup Property="APPLANGUAGE">
             <RadioButton Value="auto" X="0" Y="0" Width="280" Height="16" Text="Follow the Windows display language" />
-            <RadioButton Value="en" X="0" Y="22" Width="280" Height="16" Text="English" />
-            <RadioButton Value="fr" X="0" Y="44" Width="280" Height="16" Text="Français" />
-            <RadioButton Value="da" X="0" Y="66" Width="280" Height="16" Text="Dansk" />
-            <RadioButton Value="pl" X="0" Y="88" Width="280" Height="16" Text="Polski" />
+            <RadioButton Value="en" X="0" Y="18" Width="280" Height="16" Text="English" />
+            <RadioButton Value="fr" X="0" Y="36" Width="280" Height="16" Text="Français" />
+            <RadioButton Value="da" X="0" Y="54" Width="280" Height="16" Text="Dansk" />
+            <RadioButton Value="pl" X="0" Y="72" Width="280" Height="16" Text="Polski" />
           </RadioButtonGroup>
         </Control>
 
         <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
         <Control Id="Install" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="Install">
+          <!-- Unticked is said out loud, so an upgrade does not take the earlier choice instead. -->
+          <Publish Property="OVERLAYWINDOW" Value="0" Condition="NOT OVERLAYWINDOW" />
           <Publish Event="EndDialog" Value="Return" />
         </Control>
         <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">

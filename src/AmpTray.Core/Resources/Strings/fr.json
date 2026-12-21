@@ -438,5 +438,12 @@
   "Shown in Settings, alerts and the tray menu": "Affiché dans les paramètres, les alertes et le menu de la zone de notification",
   "Show widgets": "Afficher les widgets",
   "Card 1's floating widget, window or full screen. Choosing a view under \"Show as\" in the menu turns it back on.": "Le widget flottant, la fenêtre ou le plein écran de la carte 1. Choisir un affichage sous « Afficher comme » dans le menu le réactive.",
-  "Turn on another card's widget first.": "Activez d'abord le widget d'une autre carte."
+  "Turn on another card's widget first.": "Activez d'abord le widget d'une autre carte.",
+  "Draw with": "Dessiner avec",
+  "RivaTuner": "RivaTuner",
+  "AmpTray window (experimental)": "Fenêtre AmpTray (expérimental)",
+  "Shown above games": "Affiché au-dessus des jeux",
+  "Waiting for a fullscreen game": "En attente d'un jeu en plein écran",
+  "Not available: install AmpTray with the installer and tick the overlay option": "Non disponible : installez AmpTray avec le programme d'installation et cochez l'option d'affichage en jeu",
+  "Works in borderless and most fullscreen games. For true exclusive fullscreen use RivaTuner.": "Fonctionne dans les jeux sans bordure et la plupart des jeux en plein écran. Pour le vrai plein écran exclusif, utilisez RivaTuner."
 }

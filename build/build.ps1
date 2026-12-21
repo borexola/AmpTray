@@ -36,6 +36,20 @@ dotnet publish "$src\AmpTray.csproj" -c $Configuration -r win-x64 -p:SelfContain
 if ($LASTEXITCODE) { throw "dotnet publish failed ($LASTEXITCODE)" }
 Get-ChildItem $publish -Filter *.pdb | Remove-Item -Force
 
+# The in-game overlay window is a program of its own (it needs its own uiAccess manifest), compiled to machine code
+# with no .NET runtime in it (NativeAOT: needs the Visual Studio C++ build tools, which GitHub's Windows runners have).
+# Only its one exe goes into the app's folder.
+Write-Host "== Publishing the overlay program (NativeAOT)"
+$overlayPublish = Join-Path $root "artifacts\publish-overlay"
+Remove-Item -Recurse -Force $overlayPublish -ErrorAction SilentlyContinue
+dotnet publish "$root\src\AmpTray.Overlay\AmpTray.Overlay.csproj" -c $Configuration -r win-x64 `
+    -p:Version=$Version -p:FileVersion=$numericVersion -o $overlayPublish /nologo -v q
+if ($LASTEXITCODE) { throw "dotnet publish (overlay) failed ($LASTEXITCODE)" }
+if (-not (Test-Path "$overlayPublish\AmpTray.Overlay.exe")) { throw "AmpTray.Overlay.exe was not built" }
+# A managed build would come with a .dll beside the exe and would need the runtime: never ship that one.
+if (Test-Path "$overlayPublish\AmpTray.Overlay.dll") { throw "The overlay program was not compiled with NativeAOT" }
+Copy-Item "$overlayPublish\AmpTray.Overlay.exe" (Join-Path $publish "AmpTray.Overlay.exe") -Force
+
 Write-Host "== PresentMon (Intel, MIT): frame counter used by the background service"
 $pmVersion = "2.6.0"
 $pmSha = "B2A706BC6AD475749E3B7E3409263AA1E6906D45BDCF993F6DBC0F660188F1AF"

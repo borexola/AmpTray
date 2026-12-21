@@ -438,5 +438,12 @@
   "Shown in Settings, alerts and the tray menu": "Widoczna w ustawieniach, alertach i menu zasobnika",
   "Show widgets": "Pokaż widżety",
   "Card 1's floating widget, window or full screen. Choosing a view under \"Show as\" in the menu turns it back on.": "Pływający widżet, okno lub pełny ekran karty 1. Wybranie widoku w menu „Pokaż jako” włącza go ponownie.",
-  "Turn on another card's widget first.": "Najpierw włącz widżet innej karty."
+  "Turn on another card's widget first.": "Najpierw włącz widżet innej karty.",
+  "Draw with": "Rysuj przez",
+  "RivaTuner": "RivaTuner",
+  "AmpTray window (experimental)": "Okno AmpTray (eksperymentalne)",
+  "Shown above games": "Wyświetlane nad grami",
+  "Waiting for a fullscreen game": "Oczekiwanie na grę pełnoekranową",
+  "Not available: install AmpTray with the installer and tick the overlay option": "Niedostępne: zainstaluj AmpTray instalatorem i zaznacz opcję nakładki",
+  "Works in borderless and most fullscreen games. For true exclusive fullscreen use RivaTuner.": "Działa w grach bez ramki i w większości gier pełnoekranowych. Do prawdziwego wyłącznego trybu pełnoekranowego użyj RivaTuner."
 }

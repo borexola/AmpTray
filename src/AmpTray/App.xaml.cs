@@ -38,6 +38,9 @@ public partial class App : System.Windows.Application, ISettingsHost
     private Ui.HotkeyController? _hotkey;
     // In-game overlay (RivaTuner Statistics Server): written by a timer while it is on, whether or not the widget is shown.
     private readonly Overlay.RtssOverlay _overlay = new();
+    // The same text in AmpTray's own overlay window instead (Settings.OverlayMode "window").
+    private readonly Platform.OverlayWindowHost _overlayWindow = new();
+    private bool _overlayInWindow; // what draws the overlay while it is on
     private DispatcherTimer? _overlayTimer;
     private bool _overlayOn, _overlayChecked;
     private volatile bool _overlayClosed;
@@ -1749,7 +1752,7 @@ public partial class App : System.Windows.Application, ISettingsHost
 
     private static string Names(ushort bits) => string.Join(", ", SensorSnapshot.Decode(bits).Select(SensorSnapshot.Describe));
 
-    // ===== In-game overlay (RivaTuner Statistics Server) =====
+    // ===== In-game overlay (RivaTuner Statistics Server, or AmpTray's own overlay window) =====
 
     /// <summary>At most this often is the overlay text written: twice a second, whatever the number of cards and their refresh rate.</summary>
     private static readonly TimeSpan OverlayInterval = TimeSpan.FromMilliseconds(500);
@@ -1757,20 +1760,43 @@ public partial class App : System.Windows.Application, ISettingsHost
     /// <summary>
     /// Starts or stops the overlay with its setting. On: a timer writes the text (only when it changed), also while the
     /// widget is hidden, and takes the slot again when RivaTuner is started later. Off: our text is taken away, once.
+    /// With AmpTray's own overlay window chosen, the text goes to the overlay program instead and RivaTuner gets none.
     /// </summary>
     private void ApplyOverlay()
     {
         bool on = _settings.OverlayEnabled && !_overlayClosed;
+        bool window = on && _settings.OverlayMode == Settings.OverlayModeWindow;
+        if (window)
+        {
+            EnsureOverlayTimer();
+            if (!_overlayOn) AppLog.Info("overlay", "on", "In-game overlay on");
+            // RivaTuner shows nothing of ours meanwhile: a slot we wrote is cleared, one a crashed run left as well.
+            if (!_overlayInWindow && (_overlayOn || !_overlayChecked)) _overlay.Release(quiet: !_overlayOn);
+            _overlayInWindow = true;
+            _overlayOn = true;
+            _overlayChecked = true;
+            _overlayTimer!.Start();
+            return;
+        }
+        if (_overlayInWindow)
+        {
+            // Switched off, or back to RivaTuner: the overlay program is told to leave.
+            _overlayInWindow = false;
+            _overlayWindow.Stop();
+            if (!on)
+            {
+                _overlayTimer?.Stop();
+                AppLog.Info("overlay", "off", "In-game overlay off");
+                _overlayOn = false;
+                return;
+            }
+        }
         if (on)
         {
-            if (_overlayTimer == null)
-            {
-                _overlayTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = OverlayInterval };
-                _overlayTimer.Tick += (_, _) => UpdateOverlay();
-            }
+            EnsureOverlayTimer();
             if (!_overlayOn) AppLog.Info("overlay", "on", "In-game overlay on");
             _overlayUsed = true;
-            _overlayTimer.Start(); // the first text goes out with the first tick
+            _overlayTimer!.Start(); // the first text goes out with the first tick
         }
         else if (_overlayOn || !_overlayChecked)
         {
@@ -1784,6 +1810,13 @@ public partial class App : System.Windows.Application, ISettingsHost
         _overlayChecked = true;
     }
 
+    private void EnsureOverlayTimer()
+    {
+        if (_overlayTimer != null) return;
+        _overlayTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = OverlayInterval };
+        _overlayTimer.Tick += (_, _) => UpdateOverlay();
+    }
+
     /// <summary>Takes our text out of the games for good (exit).</summary>
     private void CloseOverlay()
     {
@@ -1791,17 +1824,24 @@ public partial class App : System.Windows.Application, ISettingsHost
         try { _overlayTimer?.Stop(); } catch { /* from the exit thread: the timer belongs to the UI thread, which is gone */ }
         // Only a run that had the overlay on can have a slot: the start-up look cleared any older one.
         if (_overlayUsed) _overlay.Release();
+        // The overlay program leaves when told to; it would also notice by itself that AmpTray is gone.
+        _overlayWindow.Close();
     }
 
     private void UpdateOverlay()
     {
         if (!_overlayOn || _overlayClosed) return;
-        _overlay.TryWrite(OverlayContent());
+        if (_overlayInWindow)
+        {
+            _overlayWindow.Update(OverlayLines());
+            return;
+        }
+        _overlay.TryWrite(Overlay.OverlayText.Rtss(OverlayLines()));
         if (_overlayClosed) _overlay.Release(); // the process began to exit meanwhile
     }
 
     /// <summary>What the overlay shows now: the same readings, alert and countdown as the widgets.</summary>
-    private string OverlayContent()
+    private List<Overlay.OverlayLine> OverlayLines()
     {
         var s = _settings;
         var now = DateTime.Now;
@@ -1825,7 +1865,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         };
         var options = new Overlay.OverlayOptions(s.OverlayWires == Settings.OverlayWiresAll, s.OverlayTemp, s.OverlayGpuTemp);
         var next = _pending.OrderBy(p => p.Remaining).FirstOrDefault();
-        return Overlay.OverlayText.Build(cards, options, OverlayAlerts(), _countdown?.SecondsLeft, colors,
+        return Overlay.OverlayText.Lines(cards, options, OverlayAlerts(), _countdown?.SecondsLeft, colors,
             next == null ? null : (next.Remaining, next.Condition));
     }
 
@@ -1840,6 +1880,8 @@ public partial class App : System.Windows.Application, ISettingsHost
     }
 
     public Overlay.RtssState OverlayState => _overlay.Probe();
+
+    public (Platform.OverlayWindowState State, string Error) OverlayWindowState => (_overlayWindow.State, _overlayWindow.Error);
 
     // ===== Window placement =====
     private void PlaceWindow()
