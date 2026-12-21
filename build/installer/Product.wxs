@@ -25,6 +25,10 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed."
                   AllowSameVersionUpgrades="yes"
                   Schedule="afterInstallInitialize" />
+    <!-- Files are chosen before the old product is removed. An older beta over a newer one (0.0.22.64 over
+         0.0.22.65) would skip every file whose version on disk is higher and then lose it with the old product.
+         "a" copies every file whatever its version; all of them are AmpTray's own, in its own folder. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Icon Id="AppIcon.ico" SourceFile="$(var.SourceDir)\src\AmpTray\Assets\app.ico" />
