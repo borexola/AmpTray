@@ -20,7 +20,10 @@
            Compressed="yes"
            InstallerVersion="500">
 
+    <!-- Windows compares only the first three parts of the version, so a beta (0.0.22.57) counts as the same
+         version as its release and as other betas: AllowSameVersionUpgrades lets it replace them. -->
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed."
+                  AllowSameVersionUpgrades="yes"
                   Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 

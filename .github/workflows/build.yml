@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, beta]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -80,6 +80,11 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             v="${GITHUB_REF#refs/tags/v}"
+          elif [[ "$GITHUB_REF" == refs/heads/beta ]]; then
+            # Test builds for users: the released version plus the run number (0.0.22.57-beta), so the
+            # MSI installs over that release and over earlier betas, and the next release updates it.
+            base=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/AmpTray/AmpTray.csproj | head -n 1)
+            v="${base}.${{ github.run_number }}-beta"
           else
             v="0.0.1-ci.${{ github.run_number }}"
           fi
@@ -113,6 +118,10 @@ jobs:
           $ref = '${{ github.ref }}'
           if ($ref -like 'refs/tags/v*') {
             $v = $ref.Substring('refs/tags/v'.Length)
+          } elseif ($ref -eq 'refs/heads/beta') {
+            # Same rule as the Linux job: released version plus run number, e.g. 0.0.22.57-beta.
+            $base = ([xml](Get-Content src/AmpTray/AmpTray.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+            $v = "$base.${{ github.run_number }}-beta"
           } else {
             $v = "0.0.1-ci.${{ github.run_number }}"
           }
