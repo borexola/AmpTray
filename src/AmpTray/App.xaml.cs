@@ -209,7 +209,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             _settings.Save();
         };
         _window.ViewRequested += SetView;
-        _window.HiddenByUser += () => { _settings.Visible = false; _settings.Save(); ShowCardWidgets(); RefreshMenu(); };
+        _window.HiddenByUser += () => { _settings.Visible = false; _settings.Save(); ShowCardWidgets(); ShowMsiPsu(); RefreshMenu(); };
         _window.ExpandToggleRequested += () => { _settings.Expanded = !_settings.Expanded; ApplySettings(); };
         _window.SettingsRequested += OpenSettings;
         _window.AcknowledgeRequested += Acknowledge;
@@ -311,6 +311,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         {
             if (_alerting) StartAlert(_alertMessage, raise: false); // re-cover the monitors
             _window?.ScreensChanged(); // a full-screen view follows its screen
+            _msiPsuWindow?.QueueFit();
         });
 
     private void ResetShutdownTimers(string why)
@@ -505,6 +506,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         SystemEvents.TimeChanged -= OnTimeChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         _hotkey?.Dispose();
+        CloseMsiPsu();
         CloseOverlay();
         _poller?.Dispose();
         _gpu?.Dispose();
@@ -617,6 +619,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         }
 
         ApplyOverlay();
+        ApplyMsiPsu();
         RefreshMenu();
         _iconKey = "";
         UpdateTray(force: true);
@@ -1980,6 +1983,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         _settings.Visible = visible;
         _settings.Save();
         ShowCardWidgets();
+        ShowMsiPsu(restore: visible);
         RefreshMenu();
     }
 

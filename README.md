@@ -21,6 +21,16 @@ Also: CSV logging, a full-screen alarm on faults, alerts on your own limits, aut
 
 The widget identifies the device (raise RTS, read its welcome string) and reads the sensor block (`0x04`). The one thing it can change on the device is the fault list, and only after you have allowed it in Settings (it is off by default): pressing **Clear** reads the device's settings (`0x05`, read only), sends the clear-faults request (`0x0E`) and then a redraw of the device's current screen (`0x0C 0xEF`), so the fault leaves its display too; nothing sends these on its own. There is no code path for writing config, calibration, flash, bootloader or any other screen command. The port is opened per read under a shared lock (the `Global\Access_USB_Sensors` mutex on Windows, so the official app and the widget can run together; `/run/amptray/device.lock` on Linux, shared by the widget and the service). GPU data comes from the driver's own NVML; only read calls are declared.
 
+## Experimental MSI PSU monitoring (Windows, development builds)
+
+MSI MPG Ai1300TS PCIE5 monitoring is **off by default**. Its option appears in Settings → Window only when a compatible USB interface is detected on that PC. Detection uses Windows device metadata, without opening or polling the PSU; reopening Settings or revisiting a page refreshes detection. **Enable read-only PSU monitoring** shows a risk notice; declining it leaves monitoring off. Only accepting it makes the separate PSU panel and PSU settings available. The choice is remembered; disabling monitoring cancels reads and removes the panel and settings. A remembered choice alone does not open a device or show a PSU panel when that device is absent.
+
+The reader sends only the fixed sensor query (`51 E0`, with Windows HID report-ID zero and padding). It cannot change fan controls, protection settings, firmware or configuration, or clear PSU faults. No undocumented initialization handshake is sent: firmware that requires one may not answer. A failed/busy/unsupported exchange stops monitoring rather than trying other commands.
+
+The panel shows two groups of six PSU-side currents and whole-PSU output, efficiency, internal temperature, fan speed and shared rail voltages. These are not GPU-end connector temperatures or individual pin-voltage readings. PSU telemetry is not connected to WireView alerts, CSV logging, overlays or automatic shutdown, and the background service does not read the PSU.
+
+This is unofficial, experimental software, not tested or endorsed by MSI. Read-only does not mean risk-free. Use it at your own risk; the author accepts no responsibility for damage, loss or other consequences. Exact-device operation still requires hardware validation.
+
 ## Install
 
 Download from [Releases](https://github.com/borexola/AmpTray/releases):

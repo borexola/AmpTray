@@ -91,6 +91,7 @@ public partial class SettingsWindow : Window
             ["Window"] = BuildWindowPage,
             ["Logs"] = BuildLogsPage,
             ["About"] = BuildAboutPage,
+            ["PSU"] = BuildMsiPsuPage,
         };
         _current = KeyFor(page) ?? _current; // the navigation is built with the first page (SyncNav)
 
@@ -430,6 +431,7 @@ public partial class SettingsWindow : Window
         CommitPending();
         LeavePage();
         ReadCards(meters: true);
+        ReadMsiPsus();
         _current = name = ResolvePage(name);
         SyncNav();
         Page.Children.Clear();
@@ -453,8 +455,10 @@ public partial class SettingsWindow : Window
     {
         // Cards may have come or gone (another GPU found, a card added or removed): the pages follow.
         bool mode = _cardsMode;
+        bool hadMsiPsu = HasMsiPsu;
         ReadCards(meters: false);
-        if (mode != _cardsMode || ResolvePage(_current) != _current)
+        ReadMsiPsus();
+        if (mode != _cardsMode || hadMsiPsu != HasMsiPsu || ResolvePage(_current) != _current)
         {
             ShowPage(_current);
             return;
@@ -529,11 +533,15 @@ public partial class SettingsWindow : Window
 
     private List<string> NavKeys()
     {
-        if (!_cardsMode) return PageKeys.ToList();
-        var keys = new List<string> { CardPrefix };
-        keys.AddRange(_s.ExtraCards.Select(c => CardPrefix + c.Id));
-        keys.Add(AddCardKey);
-        keys.AddRange(PageKeys.Skip(1));
+        var keys = PageKeys.ToList();
+        if (_cardsMode)
+        {
+            keys = new List<string> { CardPrefix };
+            keys.AddRange(_s.ExtraCards.Select(c => CardPrefix + c.Id));
+            keys.Add(AddCardKey);
+            keys.AddRange(PageKeys.Skip(1));
+        }
+        if (HasMsiPsu && _s.MsiPsu.CanMonitor) keys.Insert(keys.IndexOf("Window") + 1, "PSU");
         return keys;
     }
 
@@ -545,6 +553,7 @@ public partial class SettingsWindow : Window
     /// <summary>The page to show for a key: "Panels" is card 1's page in cards mode, a card that is gone is card 1, and a card's page is "Panels" with one card.</summary>
     private string ResolvePage(string name)
     {
+        if (name == "PSU" && (!HasMsiPsu || !_s.MsiPsu.CanMonitor)) name = "Window";
         if (IsCardKey(name)) return !_cardsMode ? PageKeys[0] : name == CardPrefix || CardOf(name) != null ? name : CardPrefix;
         if (!_pages.ContainsKey(name)) name = PageKeys[0];
         return _cardsMode && name == PageKeys[0] ? CardPrefix : name;
@@ -557,7 +566,8 @@ public partial class SettingsWindow : Window
     }
 
     private static string? KeyFor(string? page) =>
-        page != null && IsCardKey(page) ? page
+        string.Equals(page, "PSU", StringComparison.OrdinalIgnoreCase) ? "PSU"
+        : page != null && IsCardKey(page) ? page
         : PageKeys.FirstOrDefault(k => k.Replace(" ", "").Equals(page?.Replace(" ", ""), StringComparison.OrdinalIgnoreCase));
 
     private string NavTitle(string key) =>
@@ -1673,6 +1683,7 @@ public partial class SettingsWindow : Window
 
     private void BuildWindowPage()
     {
+        BuildMsiPsuEntry();
         Header(Loc.T("Show as"), null);
         Segmented(Loc.T("View"), new[] { (Loc.T("Floating widget"), Ui.ViewModes.Widget), (Loc.T("Window"), Ui.ViewModes.Window), (Loc.T("Full screen"), Ui.ViewModes.FullScreen) },
             () => _s.View, v => _host.SetView(v, _s.FullScreenMonitor));

@@ -53,6 +53,8 @@ public sealed class Settings : IWidgetLook
     public int GpuIndex { get; set; } // which NVIDIA GPU, when there are several and none is chosen by GpuId
     public string GpuId { get; set; } = ""; // NVML UUID of the GPU chosen in Settings; "" = the one at GpuIndex
     public string WireViewSerial { get; set; } = ""; // USB serial of the main card's WireView; "" = any meter no other card claims
+    /// <summary>Windows-only, explicitly consented PSU telemetry; independent of WireView and service rules.</summary>
+    public Psu.MsiPsuSettings MsiPsu { get; set; } = new();
     /// <summary>Cards besides the main one; each gets the same rules, alerts and logging.</summary>
     public List<CardSettings> ExtraCards { get; set; } = new();
     /// <summary>
@@ -187,6 +189,8 @@ public sealed class Settings : IWidgetLook
         // A hand-edited file can null out nested objects; never let that crash startup.
         s.CustomColors ??= new ThemeColors();
         s.Shutdown ??= new ShutdownSettings();
+        s.MsiPsu ??= new Psu.MsiPsuSettings();
+        s.MsiPsu.Normalize();
         s.CustomAlerts = AlertRule.Normalize(s.CustomAlerts);
         if (string.IsNullOrWhiteSpace(s.LogFolder)) s.LogFolder = DefaultLogFolder;
         s.PollMs = Math.Clamp(s.PollMs, 250, 5000);
