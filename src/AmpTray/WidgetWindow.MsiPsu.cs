@@ -106,9 +106,9 @@ public partial class WidgetWindow
 
     private static TextBlock AddPsuDelta(StackPanel panel)
     {
-        var text = new TextBlock { FontSize = 11, Margin = new Thickness(0, 4, 0, 0),
+        var text = new TextBlock { FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 0),
             ToolTip = Loc.T("Current delta: highest minus lowest of the six pins on this connector.") };
-        text.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+        text.SetResourceReference(TextBlock.ForegroundProperty, "GraphBrush");
         panel.Children.Add(text);
         return text;
     }
