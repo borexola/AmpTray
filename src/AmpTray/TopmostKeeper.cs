@@ -275,6 +275,7 @@ public static class TopmostKeeper
     /// </summary>
     private static void Check(bool tick)
     {
+        using var diagnostic = Logging.FreezeDiagnostics.Measure(Logging.FreezeEvent.Topmost, tick ? 1 : 0);
         if (_checking) return; // hiding and showing below come back through the hook
         _checking = true;
         try

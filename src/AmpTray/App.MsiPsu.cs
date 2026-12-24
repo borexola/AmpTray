@@ -4,6 +4,7 @@ using System.Linq;
 using AmpTray.Platform;
 using AmpTray.Psu;
 using AmpTray.Service;
+using AmpTray.Logging;
 using System.Windows.Threading;
 
 namespace AmpTray;
@@ -31,6 +32,7 @@ public partial class App : IMsiPsuSettingsHost
     private void RefreshPsuMonitoring()
     {
         if (!_psuCanRun) return;
+        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.UiPsu);
         _psuFromService = PsuServiceRunning();
         _msiPsuMonitor?.Configure(_psuFromService ? new() : _settings.MsiPsu, _settings.PollMs);
         if (_psuFromService)
@@ -40,6 +42,7 @@ public partial class App : IMsiPsuSettingsHost
 
     private void UpdatePsuProtection()
     {
+        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.ServicePsu, _psuFromService ? 1 : 0);
         _msiPsuWindow?.Update(MsiPsuState);
         _psuProtection.MaxGap = TimeSpan.FromSeconds(Math.Max(10, _settings.PollMs * 4 / 1000.0));
         UpdateAlerts(false, false);

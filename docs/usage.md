@@ -9,7 +9,7 @@ Download a [stable release](https://github.com/borexola/AmpTray/releases), or op
 - **Windows 10/11 x64:** run the MSI installer, or extract the portable ZIP and launch `AmpTray.exe`.
 - **Linux x64/arm64:** extract the archive, run `sudo ./install.sh`, then launch AmpTray from your applications menu. Log out and back in if device permissions need refreshing.
 
-GNOME users may need the AppIndicator extension for the tray icon. Linux does not support MSI PSU monitoring, the FPS counter or the RTSS overlay.
+GNOME users may need the AppIndicator extension for the tray icon. Linux does not support MSI PSU monitoring or the RTSS overlay.
 
 ## Use the widget
 
@@ -37,6 +37,51 @@ The main floating widget starts compact. The PSU card remembers its expansion an
 Press **Acknowledge** to silence an alert. WireView fault clearing is off by default and requires explicit permission in Settings; otherwise device access is read-only.
 
 English, French, Danish and Polish are available. **Settings → Logs** shows connections, faults, shutdown events and errors.
+
+### Temporary Windows freeze diagnostics
+
+This investigation build automatically writes **`%ProgramData%\AmpTray\freeze-diagnostics.txt`**
+while the Windows widget or its matching background service runs. Press **Win+R**, paste that path,
+and press Enter to open it. After reproducing the OCCT freeze, copy this file before doing further
+testing; it contains both widget and service records. No separate logging switch is needed.
+
+The single plain-text file is capped at **5,000,000 bytes (5 MB)** across both processes. Older
+entries are discarded to retain recent activity; there are no rotated backups. It persists across
+restarts. Background writing uses bounded queues, so slow storage does not block polling or the UI.
+An unavailable/full/locked destination can lose entries; recovery and dropped-record counts are
+recorded when writing resumes. Abrupt termination can lose the last buffered entries.
+
+The trace contains UTC timestamps, app version, operation durations, UI heartbeat delays,
+PSU polling/transport and service-feed outcomes, GPU polling outcomes, memory-cleanup stages,
+process resource counters, and fixed exception categories with numeric error codes.
+It contains **no usernames, computer names, file paths, device identifiers/serials, GPU names,
+other process names, command lines, settings dumps, sensor readings, raw device packets,
+exception messages or stack traces**. Nothing is uploaded automatically.
+Share this **diagnostic `.txt` file**, rather than the existing general-purpose logs.
+
+For developers: `kind=begin/end/active` records identify operations by process-local `op`;
+`end` and `active` have elapsed milliseconds in `a`. An outstanding `UiProbe` has `b=0`
+and its wait in `a`; acknowledgement has `b=1`. A persistent `Finalizers` or `GpuRead`
+operation, for example, identifies which stage has not returned. `Heartbeat` contains managed
+heap bytes, pending thread-pool work and Gen-2 collection count; `Resources` contains cumulative
+process CPU milliseconds, working-set bytes and thread count. Error records use fixed `error`
+categories, `hresult`, `native` and bounded inner-exception `depth`, never arbitrary error text.
+
+## Linux automatic FPS — experimental
+
+1. Open **Settings → Panels → Automatic FPS** (or **Card 1** when using multiple cards).
+2. Enable **Vulkan FPS**, then launch or restart the game. Keep AmpTray running.
+3. The main widget shows the application's name and FPS, without an in-game overlay or per-game launch options.
+
+AmpTray registers a small, automatically loaded **Vulkan layer** for your user. It counts successful presentation calls on the busiest swapchain, samples about twice per second, and shows the busiest reporting application. It does **not** select the foreground window or measure frames actually displayed by the compositor. If several applications are rendering, check the name beside the counter. Readings expire after two seconds without samples.
+
+- Supports 64-bit native Vulkan; designed for 64-bit Proton/Wine games using **DXVK or VKD3D**. Works independently of NVIDIA telemetry.
+- Native X11/Xwayland and Wayland rendering have been checked with software Vulkan. **Real Proton games, Steam runtime containers, Flatpak/Snap and hardware-driver combinations still need compatibility testing.** A sandbox must expose the layer library, its manifest and the session socket.
+- OpenGL, 32-bit Vulkan applications, software renderers without Vulkan, and games that disable third-party layers are not covered. `n/a` means no current sample, not zero FPS.
+- Switching off removes the registration and receiver. Quit also removes them; the setting is remembered for the next AmpTray launch. A running game's loaded layer remains until that game exits. Start AmpTray before launching games.
+- For a specific incompatible game, the optional environment variable `AMPTRAY_FPS_DISABLE=1` tells the Vulkan loader to omit this layer. Normal use requires no launch variables.
+
+The manifest is `amptray_fps.json` under `$XDG_CONFIG_HOME/vulkan/implicit_layer.d` (normally `~/.config/vulkan/implicit_layer.d`). It points to `libamptray_fps.so` beside AmpTray. Samples travel through `$XDG_RUNTIME_DIR/amptray-fps.sock`, restricted to your user, without disk logging or network access. Disable FPS or quit AmpTray before moving a portable installation or uninstalling it. After an abnormal exit, removing that one manifest manually disables automatic loading.
 
 ## MSI PSU setup — experimental
 
@@ -82,6 +127,8 @@ Requires the **.NET 10 SDK**. Run from the repository root:
 | --- | --- | --- | --- |
 | Windows | `dotnet build` | `dotnet test` | `.\build\build.ps1` |
 | Linux | `dotnet build src/AmpTray.Avalonia` | `dotnet test tests/AmpTray.Core.Tests` | `./build/build-linux.sh` |
+
+Linux packaging also needs a C compiler and Vulkan headers (`build-essential libvulkan-dev` on Ubuntu). Building both architectures on x64 additionally needs `gcc-aarch64-linux-gnu`; use `RIDS=linux-x64` for only x64. For a development build, run `sh build/linux/build-fps-layer.sh src/AmpTray.Avalonia/bin/Debug/net10.0/libamptray_fps.so` after `dotnet build`. The native library is bundled in release tarballs; end users do not need development packages.
 
 ## License
 

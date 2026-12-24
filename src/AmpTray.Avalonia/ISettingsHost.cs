@@ -20,6 +20,7 @@ public interface ISettingsHost
     bool ServiceSettingsWritable { get; }
     bool StartupEnabled { get; set; }
     string LogStatus { get; }
+    string LinuxFpsStatus { get; }
     /// <summary>The NVIDIA GPUs found, for the picker; empty without a driver.</summary>
     System.Collections.Generic.IReadOnlyList<Gpu.GpuInfo> Gpus { get; }
     /// <summary>The key combo that shows and hides the widget.</summary>

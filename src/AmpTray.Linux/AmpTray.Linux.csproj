@@ -8,6 +8,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>AmpTray.Linux</AssemblyName>
     <RootNamespace>AmpTray.Linux</RootNamespace>

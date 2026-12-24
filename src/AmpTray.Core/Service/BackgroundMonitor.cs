@@ -7,6 +7,7 @@ using AmpTray.Device;
 using AmpTray.Gpu;
 using AmpTray.Platform;
 using AmpTray.Psu;
+using AmpTray.Logging;
 
 namespace AmpTray.Service;
 
@@ -110,6 +111,7 @@ public sealed class BackgroundMonitor : IDisposable
 
     private void OnPsu()
     {
+        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.ServicePsu);
         lock (_gate)
         {
             if (_disposed) return;
@@ -316,6 +318,7 @@ public sealed class BackgroundMonitor : IDisposable
     /// <summary>Picks up settings the widget saved; rule timers are kept, pollers adopt the new rate.</summary>
     private void ReloadIfChanged()
     {
+        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.ServiceReload);
         // Every ~10 minutes (and once shortly after start) return idle pages to the OS.
         if (_reloadTicks++ % 600 == 10) PlatformServices.Current.TrimMemory();
 

@@ -268,6 +268,7 @@ public partial class App : Application
 
         AppTheme.Apply(AppTheme.Resolve(s));
         Loc.Apply(s.Language);
+        ApplyFps();
         _window.SetView(s.View, s.FullScreenMonitor);
         _window.SetTopmost(s.Topmost);
         // Card 1's "Show widget" switched, or the last other card gone: its widget follows, the others stay as they are.
@@ -561,6 +562,7 @@ public partial class App : Application
 
     private void ShutDown()
     {
+        StopFps();
         _showWatch?.Dispose();
         _hotkey?.Dispose();
         _wake?.Dispose();

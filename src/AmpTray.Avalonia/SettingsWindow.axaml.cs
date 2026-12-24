@@ -303,6 +303,7 @@ public partial class SettingsWindow : Window
 
         Header(Loc.T("Top bar"), Loc.T("Shown in both views when an NVIDIA GPU is present."));
         Toggle(Loc.T("GPU temperature at the top"), Loc.T("Gauge with the GPU (and memory) temperature next to the GPU name"), () => _s.ShowGpuTemp, v => _s.ShowGpuTemp = v);
+        LinuxFpsRow();
 
         Header(Loc.T("View"), null);
         Segmented(Loc.T("Layout"), new[] { (Loc.T("Compact"), false), (Loc.T("Expanded"), true) }, () => _s.Expanded, v => _s.Expanded = v);
@@ -542,6 +543,7 @@ public partial class SettingsWindow : Window
 
         Header(Loc.T("Top bar"), Loc.T("Shown in both views when an NVIDIA GPU is present."));
         Toggle(Loc.T("GPU temperature at the top"), Loc.T("Gauge with the GPU (and memory) temperature next to the GPU name"), () => look.ShowGpuTemp, v => look.ShowGpuTemp = v);
+        if (first) LinuxFpsRow();
 
         Header(Loc.T("View"), null);
         Segmented(Loc.T("Layout"), new[] { (Loc.T("Compact"), false), (Loc.T("Expanded"), true) },
@@ -1580,6 +1582,17 @@ public partial class SettingsWindow : Window
             Margin = new Thickness(0, Page.Children.Count == 0 ? 6 : 18, 0, description == null ? 6 : 2),
         });
         if (description != null) Note(description, bottom: 8);
+    }
+
+    private void LinuxFpsRow()
+    {
+        Header(Loc.T("Automatic FPS"), null);
+        Toggle(Loc.T("Vulkan FPS"), Loc.T("Load AmpTray's counter automatically in compatible games. No launch options or in-game overlay."),
+            () => _s.LinuxVulkanFps, v => _s.LinuxVulkanFps = v);
+        var status = new TextBlock { Text = _host.LinuxFpsStatus, FontSize = 11, TextWrapping = TextWrapping.Wrap };
+        Ref(status, TextBlock.ForegroundProperty, "TextSecondary");
+        Page.Children.Add(status);
+        _syncs.Add(() => status.Text = _host.LinuxFpsStatus);
     }
 
     private void Note(string text, double bottom = 4)

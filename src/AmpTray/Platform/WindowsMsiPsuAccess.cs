@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using AmpTray.Psu;
+using AmpTray.Logging;
 using Microsoft.Win32.SafeHandles;
 
 namespace AmpTray.Platform;
@@ -32,6 +33,7 @@ public sealed class WindowsMsiPsuAccess : IMsiPsuAccess
 
     public IReadOnlyList<MsiPsuDevice> Discover()
     {
+        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.PsuDiscover);
         var found = new List<MsiPsuDevice>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string path in _interfacePaths())
@@ -94,9 +96,12 @@ public sealed class WindowsMsiPsuAccess : IMsiPsuAccess
             AcquireMutex(mutex, cancellation);
             acquired = true;
             cancellation.ThrowIfCancellationRequested();
-            handle = Native.CreateFile(device.Id, 0xC0000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
-            cancellation.ThrowIfCancellationRequested();
-            if (handle.IsInvalid) throw NativeError("Could not open the MSI PSU interface.");
+            using (FreezeDiagnostics.Measure(FreezeEvent.PsuCreateFile))
+            {
+                handle = Native.CreateFile(device.Id, 0xC0000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
+                cancellation.ThrowIfCancellationRequested();
+                if (handle.IsInvalid) throw NativeError("Could not open the MSI PSU interface.");
+            }
             ValidateDescriptor(handle, cancellation);
             // Buffer size 1 disables managed buffering: each read is exactly one Windows HID report.
             // GENERIC_WRITE is needed only for the fixed sensor query, not for PSU setting writes.
@@ -135,15 +140,18 @@ public sealed class WindowsMsiPsuAccess : IMsiPsuAccess
 
     private static void AcquireMutex(Mutex mutex, CancellationToken cancellation)
     {
+        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.PsuMutex, 500);
         cancellation.ThrowIfCancellationRequested();
         int result;
         try { result = WaitHandle.WaitAny(new[] { mutex, cancellation.WaitHandle }, 500); }
         catch (AbandonedMutexException)
         {
+            FreezeDiagnostics.Record(FreezeEvent.PsuMutex, -1);
             // WaitAny grants ownership even when reporting abandonment. Do not transact in this state.
             mutex.ReleaseMutex();
             throw new IOException("The shared MSI PSU mutex was abandoned; telemetry was not requested.");
         }
+        FreezeDiagnostics.Record(FreezeEvent.PsuMutex, result);
         if (result == WaitHandle.WaitTimeout)
             throw new IOException("The MSI PSU is busy in another application; telemetry was not requested.");
         if (result == 1) cancellation.ThrowIfCancellationRequested();
@@ -156,6 +164,7 @@ public sealed class WindowsMsiPsuAccess : IMsiPsuAccess
 
     private static void ValidateDescriptor(SafeFileHandle handle, CancellationToken cancellation)
     {
+        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.PsuDescriptor);
         var attributes = new HidAttributes { Size = Marshal.SizeOf<HidAttributes>() };
         cancellation.ThrowIfCancellationRequested();
         bool attributesValid = Native.HidD_GetAttributes(handle, ref attributes);
@@ -206,15 +215,21 @@ public sealed class WindowsMsiPsuAccess : IMsiPsuAccess
             deadline.Token.ThrowIfCancellationRequested();
             // Flush only this handle's Windows input queue under the shared mutex. This is a
             // host-side queue operation, not a device command or a "get input report" query.
-            discardStale();
+            using (FreezeDiagnostics.Measure(FreezeEvent.PsuFlush))
+                discardStale();
             deadline.Token.ThrowIfCancellationRequested();
-            await stream.WriteAsync(CreateTelemetryRequest().AsMemory(), deadline.Token).ConfigureAwait(false);
+            using (FreezeDiagnostics.Measure(FreezeEvent.PsuWrite, TransactionTimeoutMs))
+                await stream.WriteAsync(CreateTelemetryRequest().AsMemory(), deadline.Token).ConfigureAwait(false);
             deadline.Token.ThrowIfCancellationRequested();
             for (int i = 0; i < MaxForeignReports; i++)
             {
                 deadline.Token.ThrowIfCancellationRequested();
                 var report = new byte[ReportLength];
-                int count = await stream.ReadAsync(report.AsMemory(), deadline.Token).ConfigureAwait(false);
+                int count;
+                using (FreezeDiagnostics.Measure(FreezeEvent.PsuReport, i))
+                    count = await stream.ReadAsync(report.AsMemory(), deadline.Token).ConfigureAwait(false);
+                FreezeDiagnostics.Record(FreezeEvent.PsuReport, count, i,
+                    count == ReportLength && report[0] == 0 && report[1] == 0x51 && report[2] == 0xE0 ? 1 : 0);
                 deadline.Token.ThrowIfCancellationRequested();
                 if (count != ReportLength)
                     throw new InvalidDataException("MSI PSU returned an incomplete HID report.");
@@ -224,8 +239,9 @@ public sealed class WindowsMsiPsuAccess : IMsiPsuAccess
             }
             throw new IOException("MSI PSU returned too many unrelated reports; telemetry is unavailable.");
         }
-        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (!cancellation.IsCancellationRequested)
         {
+            FreezeDiagnostics.Error(FreezeEvent.PsuReport, ex);
             throw new TimeoutException("MSI PSU telemetry is not ready or unsupported. Firmware requiring OEM initialization is unsupported; AmpTray does not send the initialization command.");
         }
     }
@@ -267,7 +283,11 @@ public sealed class WindowsMsiPsuAccess : IMsiPsuAccess
                 }, stop.Token).GetAwaiter().GetResult();
                 stop.Token.ThrowIfCancellationRequested();
                 if (!MsiPsuProtocol.TryParse(report, out MsiPsuSnapshot? snapshot))
+                {
+                    FreezeDiagnostics.Record(FreezeEvent.PsuDecode, 0);
                     throw new InvalidDataException("MSI PSU telemetry is invalid or not ready; initialization is not sent.");
+                }
+                FreezeDiagnostics.Record(FreezeEvent.PsuDecode, 1);
                 return snapshot;
             }
             catch

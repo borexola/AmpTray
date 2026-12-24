@@ -31,6 +31,14 @@ for rid in ${RIDS:-linux-x64 linux-arm64}; do
     stage="$root/artifacts/stage/$name"
     rm -rf "$stage"
     mkdir -p "$stage"
+    case "$rid" in
+        linux-x64) compiler=${CC_X64:-cc} ;;
+        linux-arm64)
+            if [ "$(uname -m)" = aarch64 ]; then compiler=${CC_ARM64:-cc}
+            else compiler=${CC_ARM64:-aarch64-linux-gnu-gcc}; fi ;;
+        *) echo "Unsupported FPS layer architecture: $rid" >&2; exit 1 ;;
+    esac
+    CC="$compiler" sh "$root/build/linux/build-fps-layer.sh" "$stage/libamptray_fps.so"
     cp "$pub/amptray-monitor" "$pub/amptray" "$stage/"
     cp "$root/build/linux/install.sh" "$root/build/linux/uninstall.sh" \
        "$root/build/linux/amptray-monitor.service" "$root/build/linux/70-amptray.rules" \

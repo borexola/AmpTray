@@ -67,6 +67,12 @@ jobs:
           dotnet build src/AmpTray.Monitor/AmpTray.Monitor.csproj -c Release --nologo
           dotnet build src/AmpTray.Avalonia/AmpTray.Avalonia.csproj -c Release --nologo
 
+      - name: Test automatic Vulkan FPS collection
+        run: |
+          sudo apt-get install -y -q --no-install-recommends libvulkan-dev vulkan-tools mesa-vulkan-drivers gcc-aarch64-linux-gnu
+          sh build/linux/build-fps-layer.sh artifacts/libamptray_fps.so
+          xvfb-run -a python3 tests/AmpTray.FpsLayer.Tests/smoke.py artifacts/libamptray_fps.so
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v6

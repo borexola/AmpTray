@@ -124,8 +124,16 @@ public partial class App : System.Windows.Application, ISettingsHost
         TopmostKeeper.HoldChanged += OnHoldChanged;
 
         // A crash on any thread: log it, record it, and let a fresh copy take over (see CrashRecovery).
-        AppDomain.CurrentDomain.UnhandledException += (_, ex) => CrashRecovery.Handle(ex.ExceptionObject as Exception, "background", ReleaseSingleInstance);
-        System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (_, ex) => { ex.SetObserved(); LogError(ex.Exception, "task"); };
+        AppDomain.CurrentDomain.UnhandledException += (_, ex) =>
+        {
+            FreezeDiagnostics.Fatal(ex.ExceptionObject as Exception);
+            CrashRecovery.Handle(ex.ExceptionObject as Exception, "background", ReleaseSingleInstance);
+        };
+        System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (_, ex) =>
+        {
+            FreezeDiagnostics.Error(FreezeEvent.TaskException, ex.Exception);
+            ex.SetObserved(); LogError(ex.Exception, "task");
+        };
         Platform.WindowsPlatform.RegisterRestart(CrashRecovery.RecoveredSwitch);
 
         bool recovered = e.Args.Contains(CrashRecovery.RecoveredSwitch, StringComparer.OrdinalIgnoreCase);
@@ -138,6 +146,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         catch (Exception ex)
         {
             // Startup must either fully succeed or visibly fail; a half-started tray process would be a mystery.
+            FreezeDiagnostics.Fatal(ex);
             AppLog.Error("app", "start-failed", "AmpTray could not start", ex);
             MessageBox.Show(Loc.T("AmpTray could not start:") + $"\n\n{ex.Message}\n\n" + Loc.F("Details are in {0}", AppLog.WidgetLogPath),
                 "AmpTray", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -150,6 +159,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         // thread keep failing, that is a crash loop in disguise: restart instead of flooding the log.
         DispatcherUnhandledException += (_, ex) =>
         {
+            FreezeDiagnostics.Error(FreezeEvent.UiException, ex.Exception);
             ex.Handled = true;
             _uiFailures.Enqueue(DateTime.UtcNow);
             while (_uiFailures.Count > 0 && DateTime.UtcNow - _uiFailures.Peek() > TimeSpan.FromMinutes(1)) _uiFailures.Dequeue();
@@ -158,7 +168,11 @@ public partial class App : System.Windows.Application, ISettingsHost
                 LogError(ex.Exception, "ui");
                 return;
             }
-            if (CrashRecovery.Handle(ex.Exception, "ui-loop", ReleaseSingleInstance)) Environment.Exit(1);
+            if (CrashRecovery.Handle(ex.Exception, "ui-loop", ReleaseSingleInstance))
+            {
+                FreezeDiagnostics.Fatal(ex.Exception);
+                Environment.Exit(1);
+            }
         };
     }
 
@@ -176,6 +190,7 @@ public partial class App : System.Windows.Application, ISettingsHost
 
     private void StartUp(StartupEventArgs e)
     {
+        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.Startup);
         _settings = Settings.Load();
         // The floating widget always starts compact (expanded is a per-session view); a window or a
         // full-screen panel comes back the way it was left.
@@ -295,6 +310,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {
         if (e.Mode != PowerModes.Resume) return;
+        FreezeDiagnostics.Record(FreezeEvent.PowerResume);
         Dispatcher.BeginInvoke(() =>
         {
             AppLog.Info("power", "resume", "Resumed from sleep: reconnecting to the device and GPU");
@@ -311,6 +327,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     private void OnDisplaySettingsChanged(object? sender, EventArgs e) =>
         Dispatcher.BeginInvoke(() =>
         {
+            using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.DisplayChanged);
             if (_alerting) StartAlert(_alertMessage, raise: false); // re-cover the monitors
             _window?.ScreensChanged(); // a full-screen view follows its screen
             _msiPsuWindow?.QueueFit();
@@ -354,6 +371,7 @@ public partial class App : System.Windows.Application, ISettingsHost
 
     private void UpdateFps()
     {
+        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.UiFps);
         if (_window == null || (!_window.Shown && _msiPsuWindow?.Shown != true) || !_settings.ShowFps) return;
 
         // Keep the previous snapshot for a moment if this read failed (file being replaced by the service).
@@ -534,6 +552,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     /// <summary>Pushes every setting to the widget, poller, logger, theme and tray, then saves.</summary>
     public void ApplySettings()
     {
+        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.SettingsApply, _settings.PollMs);
         if (_window == null) return;
         var s = _settings;
         s.FillCardLooks(); // a card added just now looks like card 1 until it is given a look of its own
@@ -725,6 +744,7 @@ public partial class App : System.Windows.Application, ISettingsHost
 
     private void OpenSettings(string? page)
     {
+        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.SettingsOpen);
         if (_settingsWindow != null)
         {
             _settingsWindow.GoTo(page);
@@ -732,7 +752,11 @@ public partial class App : System.Windows.Application, ISettingsHost
             return;
         }
         _settingsWindow = new SettingsWindow(_settings, this, page);
-        _settingsWindow.Closed += (_, _) => { _settingsWindow = null; Native.TrimMemory(); };
+        _settingsWindow.Closed += (_, _) =>
+        {
+            FreezeDiagnostics.Record(FreezeEvent.SettingsClose);
+            _settingsWindow = null; Native.TrimMemory();
+        };
         _settingsWindow.Show();
         KeepInFront(_settingsWindow);
         _settingsWindow.Activate();
@@ -835,6 +859,7 @@ public partial class App : System.Windows.Application, ISettingsHost
 
     private void OnGpuSample(GpuSnapshot? g)
     {
+        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.UiGpu, g == null ? 0 : 1);
         // A reading without a UUID is not another card, and is not remembered as one.
         if (GpuInfo.IsAnother(ref _lastGpuId, g?.Uuid))
         {

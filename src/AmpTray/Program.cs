@@ -28,6 +28,11 @@ public static class Program
 
         if (Has(args, "/service"))
         {
+            using var diagnostics = Logging.FreezeDiagnostics.Start(
+                System.IO.Path.Combine(ServiceSettings.Folder, Logging.FreezeDiagnostics.FileName),
+                Logging.FreezeRole.Service, UpdateChecker.Current);
+            AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+                Logging.FreezeDiagnostics.Fatal(e.ExceptionObject as Exception);
             ServiceBase.Run(new AmpTrayService());
             return 0;
         }
@@ -44,7 +49,12 @@ public static class Program
             return BackgroundMonitor.RunForSeconds(seconds);
         }
 
+        using var trace = Logging.FreezeDiagnostics.Start(
+            System.IO.Path.Combine(ServiceSettings.Folder, Logging.FreezeDiagnostics.FileName),
+            Logging.FreezeRole.Widget, UpdateChecker.Current);
         var app = new App();
+        Logging.FreezeDiagnostics.AttachUi(action => app.Dispatcher.BeginInvoke(action,
+            System.Windows.Threading.DispatcherPriority.Background));
         app.InitializeComponent();
         try
         {
@@ -52,6 +62,7 @@ public static class Program
         }
         catch (Exception ex)
         {
+            Logging.FreezeDiagnostics.Fatal(ex);
             // Nothing above this frame: log it, hand over to a fresh copy and get out of the way.
             Logging.CrashRecovery.Handle(ex, "run", app.ReleaseSingleInstance);
             return 1;

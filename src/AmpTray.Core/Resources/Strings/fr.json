@@ -1,4 +1,10 @@
 {
+  "Automatic FPS": "FPS automatiques",
+  "Vulkan FPS": "FPS Vulkan",
+  "Load AmpTray's counter automatically in compatible games. No launch options or in-game overlay.": "Charge automatiquement le compteur AmpTray dans les jeux compatibles. Aucune option de lancement ni surcouche dans le jeu.",
+  "Restart games after first enabling. Vulkan and 64-bit DXVK/VKD3D only. The busiest application's presentation rate is shown; OpenGL is not supported.": "Redémarrez les jeux après la première activation. Vulkan et DXVK/VKD3D 64 bits uniquement. La fréquence de présentation de l'application la plus active est affichée ; OpenGL n'est pas pris en charge.",
+  "FPS unavailable: {0}": "FPS indisponibles : {0}",
+  "{0} (PID {1}): Vulkan presentation rate": "{0} (PID {1}) : fréquence de présentation Vulkan",
   "Experimental read-only monitoring for the MSI MPG Ai1300TS PCIE5.": "Surveillance expérimentale en lecture seule du MSI MPG Ai1300TS PCIE5.",
   "AmpTray sends sensor-query messages to read PSU telemetry. It does not change PSU settings, fan controls, protection settings or firmware, and cannot clear PSU faults.": "AmpTray envoie des requêtes aux capteurs pour lire la télémétrie de l'alimentation. Il ne modifie ni ses paramètres, ni la commande du ventilateur, ni les protections, ni le firmware, et ne peut pas effacer ses défauts.",
   "This is unofficial software, not tested or endorsed by MSI. Read-only does not mean risk-free. You use it at your own risk. The author accepts no responsibility for damage, loss or other consequences.": "Ce logiciel non officiel n'a été ni testé ni approuvé par MSI. Lecture seule ne signifie pas absence de risque. Vous l'utilisez à vos propres risques. L'auteur décline toute responsabilité en cas de dommages, de pertes ou d'autres conséquences.",

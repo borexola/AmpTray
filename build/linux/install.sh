@@ -35,6 +35,11 @@ install -d -m 755 /opt/amptray
 if [ $in_place -eq 0 ]; then
     install -m 755 "$here/amptray-monitor" /opt/amptray/amptray-monitor
     [ -f "$here/amptray" ] && install -m 755 "$here/amptray" /opt/amptray/amptray
+    # Replace by rename: a running game may still have the previous library mapped.
+    if [ -f "$here/libamptray_fps.so" ]; then
+        install -m 644 "$here/libamptray_fps.so" /opt/amptray/libamptray_fps.so.new
+        mv -f /opt/amptray/libamptray_fps.so.new /opt/amptray/libamptray_fps.so
+    fi
     [ -f "$here/LICENSE" ] && install -m 644 "$here/LICENSE" /opt/amptray/LICENSE
     for f in install.sh uninstall.sh amptray-monitor.service 70-amptray.rules amptray.conf amptray.desktop amptray.png; do
         [ -f "$here/$f" ] && install -m 644 "$here/$f" "/opt/amptray/$f"

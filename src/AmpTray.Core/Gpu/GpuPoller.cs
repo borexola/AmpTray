@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using AmpTray.Logging;
 
 namespace AmpTray.Gpu;
 
@@ -126,8 +127,17 @@ public sealed class GpuPoller : IDisposable
             }
 
             GpuSnapshot? s = null;
-            try { s = Read(); }
-            catch (Exception ex) { Unavailable = ex.Message; }
+            try
+            {
+                using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.GpuRead, _intervalMs);
+                s = Read();
+                FreezeDiagnostics.Record(FreezeEvent.GpuResult, s == null ? 0 : 1);
+            }
+            catch (Exception ex)
+            {
+                FreezeDiagnostics.Error(FreezeEvent.GpuRead, ex);
+                Unavailable = ex.Message;
+            }
 
             if (s == null)
             {
@@ -144,15 +154,19 @@ public sealed class GpuPoller : IDisposable
 
     private bool TryOpen(int index, string id)
     {
+        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.GpuOpen);
         try
         {
             if (!_initialised)
             {
                 int r = Nvml.Init();
+                FreezeDiagnostics.Record(FreezeEvent.GpuOpen, 1, r); // NVML init result, no driver identity
                 if (r != Nvml.Success) { Unavailable = Nvml.Error(r); return false; }
                 _initialised = true;
             }
-            if (Nvml.GetCount(out uint count) != Nvml.Success || count == 0) { Unavailable = "No NVIDIA GPU"; return false; }
+            int countResult = Nvml.GetCount(out uint count);
+            FreezeDiagnostics.Record(FreezeEvent.GpuOpen, 2, countResult, count);
+            if (countResult != Nvml.Success || count == 0) { Unavailable = "No NVIDIA GPU"; return false; }
             var buf = new byte[96];
             var gpus = new List<GpuInfo>();
             for (uint i = 0; i < count; i++)
@@ -166,6 +180,7 @@ public sealed class GpuPoller : IDisposable
             var chosen = GpuInfo.Choose(gpus, id, index);
             if (chosen == null) { Unavailable = gpus.Count == 0 ? "No NVIDIA GPU" : "The chosen GPU is not present"; return false; }
             int rh = Nvml.GetHandleByIndex((uint)chosen.Index, out _device);
+            FreezeDiagnostics.Record(FreezeEvent.GpuOpen, 3, rh);
             if (rh != Nvml.Success) { Unavailable = Nvml.Error(rh); return false; }
 
             _name = chosen.Name;
@@ -188,13 +203,15 @@ public sealed class GpuPoller : IDisposable
             Unavailable = null;
             return true;
         }
-        catch (DllNotFoundException)
+        catch (DllNotFoundException ex)
         {
+            FreezeDiagnostics.Error(FreezeEvent.GpuOpen, ex);
             Unavailable = $"NVIDIA driver ({Nvml.LibraryName}) not found";
             return false;
         }
         catch (Exception ex)
         {
+            FreezeDiagnostics.Error(FreezeEvent.GpuOpen, ex);
             Unavailable = ex.Message;
             return false;
         }
@@ -202,7 +219,12 @@ public sealed class GpuPoller : IDisposable
 
     private GpuSnapshot? Read()
     {
-        if (Nvml.GetTemperature(_device, Nvml.TempGpu, out uint temp) != Nvml.Success) return null;
+        int temperatureResult = Nvml.GetTemperature(_device, Nvml.TempGpu, out uint temp);
+        if (temperatureResult != Nvml.Success)
+        {
+            FreezeDiagnostics.Record(FreezeEvent.GpuResult, 0, temperatureResult);
+            return null;
+        }
 
         Nvml.GetUtilizationRates(_device, out var util);
         Nvml.GetMemoryInfo(_device, out var mem);

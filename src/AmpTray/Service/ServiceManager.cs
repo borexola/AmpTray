@@ -33,13 +33,15 @@ public static class ServiceManager
 
     public static bool IsRunning()
     {
+        using var diagnostic = Logging.FreezeDiagnostics.Measure(Logging.FreezeEvent.ServiceQuery);
         try
         {
             using var sc = new ServiceController(Name);
             return sc.Status == ServiceControllerStatus.Running || sc.Status == ServiceControllerStatus.StartPending;
         }
-        catch
+        catch (Exception ex)
         {
+            Logging.FreezeDiagnostics.Error(Logging.FreezeEvent.ServiceQuery, ex);
             return false;
         }
     }

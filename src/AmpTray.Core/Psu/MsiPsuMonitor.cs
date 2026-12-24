@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using AmpTray.Logging;
 
 namespace AmpTray.Psu;
 
@@ -37,6 +38,7 @@ public sealed class MsiPsuMonitor : IDisposable
             _interval = Math.Clamp(intervalMs, 500, 5000);
             bool enabled = settings.CanMonitor;
             if (_state.Enabled == enabled && (!enabled || _device == settings.DeviceId)) return;
+            FreezeDiagnostics.Record(FreezeEvent.PsuConfigure, enabled ? 1 : 0, _interval);
             _cancel?.Cancel();
             _cancel = null; // the old worker owns disposal of its cancellation source
             long generation = ++_generation;
@@ -70,23 +72,33 @@ public sealed class MsiPsuMonitor : IDisposable
         try
         {
             token.ThrowIfCancellationRequested();
-            using var connection = _access.Open(new(id, "MSI MPG Ai1300TS PCIE5"), token);
+            IMsiPsuConnection opened;
+            using (FreezeDiagnostics.Measure(FreezeEvent.PsuOpen))
+                opened = _access.Open(new(id, "MSI MPG Ai1300TS PCIE5"), token);
+            using var connection = opened;
             while (true)
             {
                 token.ThrowIfCancellationRequested();
-                var sample = connection.Read(token);
+                MsiPsuSnapshot? sample;
+                using (FreezeDiagnostics.Measure(FreezeEvent.PsuRead))
+                    sample = connection.Read(token);
                 token.ThrowIfCancellationRequested();
                 if (sample == null)
                     throw new InvalidOperationException("The PSU did not return a valid telemetry reply. Monitoring has stopped.");
                 Publish(generation, sample, "");
+                FreezeDiagnostics.Record(FreezeEvent.PsuSample);
                 int interval;
                 lock (_gate) interval = _interval;
                 if (token.WaitHandle.WaitOne(interval)) break;
             }
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
+            FreezeDiagnostics.Record(FreezeEvent.PsuCancelled);
+        }
+        catch (Exception ex)
+        {
+            FreezeDiagnostics.Error(FreezeEvent.PsuStopped, ex);
             // Never expose device paths/serials or retain a stale healthy-looking reading after failure.
             Publish(generation, null, "PSU monitoring stopped. The device is unavailable, busy, or not ready. Turn monitoring off and on to retry.");
         }

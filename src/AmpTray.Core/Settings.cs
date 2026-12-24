@@ -50,6 +50,7 @@ public sealed class Settings : IWidgetLook
     /// <summary>Off: the expanded view shows every panel. On: in a window or on a full screen it shows the chosen ones, which leaves the rest more room.</summary>
     public bool ExpandedUsesPanelChoices { get; set; }
     public bool ShowFps { get; set; } = true;      // top bar: FPS counter (needs the background service)
+    public bool LinuxVulkanFps { get; set; }        // opt-in per-user automatic Vulkan layer; no service needed
     public int GpuIndex { get; set; } // which NVIDIA GPU, when there are several and none is chosen by GpuId
     public string GpuId { get; set; } = ""; // NVML UUID of the GPU chosen in Settings; "" = the one at GpuIndex
     public string WireViewSerial { get; set; } = ""; // USB serial of the main card's WireView; "" = any meter no other card claims
