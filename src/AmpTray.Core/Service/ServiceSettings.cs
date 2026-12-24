@@ -22,6 +22,7 @@ public sealed class ServiceSettings
     public int LogIntervalSeconds { get; set; }
     public string LogFolder { get; set; } = Path.Combine(Folder, "Logs");
     public ShutdownSettings Shutdown { get; set; } = new();
+    public Psu.MsiPsuServiceSettings MsiPsu { get; set; } = new();
 
     /// <summary>Tests point the machine-wide folder at a scratch directory.</summary>
     internal static string? FolderOverride { get; set; }
@@ -71,6 +72,7 @@ public sealed class ServiceSettings
         LogIntervalSeconds = s.LogIntervalSeconds,
         LogFolder = s.LogFolder,
         Shutdown = s.Shutdown,
+        MsiPsu = s.MsiPsu.ForService(),
     };
 
     public static ServiceSettings Load()
@@ -81,6 +83,7 @@ public sealed class ServiceSettings
             {
                 var s = JsonSerializer.Deserialize<ServiceSettings>(File.ReadAllText(FilePath)) ?? new ServiceSettings();
                 s.Shutdown ??= new ShutdownSettings();
+                s.MsiPsu = (s.MsiPsu ?? new()).ToSettings().ForService();
                 s.GpuId = s.GpuId?.Trim() ?? "";
                 s.WireViewSerial = s.WireViewSerial?.Trim() ?? "";
                 s.ExtraCards = CardSettings.Normalize(s.ExtraCards, s.WireViewSerial);

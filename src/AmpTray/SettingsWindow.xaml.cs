@@ -1458,6 +1458,7 @@ public partial class SettingsWindow : Window
         Note(Loc.T("Uses your current settings. Nothing is sent to the device."));
 
         BuildCustomAlerts();
+        BuildPsuRules(shutdown: false);
     }
 
     /// <summary>The user's own alerts: a card for each, added at the bottom and removed in place so the page stays where it is.</summary>
@@ -1484,8 +1485,10 @@ public partial class SettingsWindow : Window
         Note(Loc.T("Checked while the widget is running. A probe that is not plugged in never raises an alert."));
     }
 
-    private Border AlertCard(AlertRule rule, Panel list, Action refresh)
+    private Border AlertCard(AlertRule rule, Panel list, Action refresh,
+        List<AlertRule>? source = null, AlertReading[]? choices = null, double minimumSeconds = 0)
     {
+        source ??= _s.CustomAlerts;
         var title = new TextBlock { Text = rule.Describe(), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
         var details = new StackPanel { Opacity = rule.Enabled ? 1 : 0.45 };
         var body = new StackPanel();
@@ -1507,7 +1510,7 @@ public partial class SettingsWindow : Window
         var remove = new Button { Content = Loc.T("Remove"), Style = Res("PillButton"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(14, 6, 14, 7) };
         remove.Click += (_, _) =>
         {
-            _s.CustomAlerts.Remove(rule);
+            source.Remove(rule);
             list.Children.Remove(card);
             refresh();
             Changed();
@@ -1546,13 +1549,13 @@ public partial class SettingsWindow : Window
             limit.Children.Add(Sentence(above, below,
                 Number(rule.Value, reading.Min, reading.Max, v => { rule.Value = v; title.Text = rule.Describe(); }, reading.Format),
                 reading.Unit, Loc.T("for"),
-                Number(rule.Seconds, 0, AlertRule.MaxSeconds, v => rule.Seconds = v, "0.#"), "s"));
+                Number(rule.Seconds, minimumSeconds, AlertRule.MaxSeconds, v => rule.Seconds = v, "0.#"), "s"));
             if (reading.Gpu) RuleNote(limit, Loc.T("NVIDIA only."));
         }
 
         var readings = new WrapPanel { Margin = new Thickness(0, 6, 0, 4) };
         string group = Guid.NewGuid().ToString();
-        foreach (var reading in AlertReading.All)
+        foreach (var reading in choices ?? AlertReading.All)
         {
             var rb = new RadioButton { Content = reading.Label, GroupName = group, Style = Res("Segment"), IsChecked = rule.Reading == reading.Key };
             rb.Click += (_, _) =>
@@ -1671,6 +1674,8 @@ public partial class SettingsWindow : Window
         gpu.Children.Add(Sentence(Loc.T("at or above"), Number(c.GpuTempAboveC, 40, 120, v => c.GpuTempAboveC = v, "0"), Loc.T("°C for"),
             Minutes(() => c.GpuTempMinutes, v => c.GpuTempMinutes = v), Loc.T("min")));
         RuleNote(gpu, Loc.T("NVIDIA only. The driver throttles the GPU itself near 90 °C; this is a last resort above that."));
+
+        BuildPsuRules(shutdown: true);
 
         var test = new Button { Content = Loc.T("Dry run test"), Style = Res("PillButton"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 14, 0, 0), Padding = new Thickness(14, 6, 14, 7) };
         test.Click += (_, _) => _host.TestShutdown();

@@ -137,6 +137,8 @@ public sealed class WindowsPlatform : IPlatform
     /// <summary>PresentMon (shipped next to the exe) is the reference frame counter; the built-in ETW tracker is the fallback.</summary>
     public IFpsSource CreateFpsSource() => new WindowsFpsSource();
 
+    public Psu.IMsiPsuAccess CreateMsiPsuAccess() => new WindowsMsiPsuAccess();
+
     public void TrimMemory() => Native.TrimMemory();
 
     private const int RESTART_NO_PATCH = 4;

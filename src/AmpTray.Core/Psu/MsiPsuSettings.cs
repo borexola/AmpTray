@@ -1,11 +1,13 @@
 using System.Text.Json.Serialization;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace AmpTray.Psu;
 
-/// <summary>Separate from WireView settings and never copied to the background service.</summary>
+/// <summary>Separate PSU settings. Only consent, device selection and shutdown rules go to the service.</summary>
 public sealed class MsiPsuSettings
 {
-    public const int CurrentConsent = 1;
+    public const int CurrentConsent = 2;
     public bool Enabled { get; set; }
     public int AcceptedNotice { get; set; }
     public string DeviceId { get; set; } = "";
@@ -14,6 +16,8 @@ public sealed class MsiPsuSettings
     public bool ShowConnector1 { get; set; } = true;
     public bool ShowConnector2 { get; set; } = true;
     public bool Expanded { get; set; }
+    public List<AlertRule> Alerts { get; set; } = new();
+    public List<AlertRule> ShutdownRules { get; set; } = new();
     public WidgetLook Look { get; set; } = new();
     public string View { get; set; } = Ui.ViewModes.Widget;
     public string FullScreenMonitor { get; set; } = "";
@@ -39,6 +43,8 @@ public sealed class MsiPsuSettings
     {
         DeviceId = (DeviceId ?? "").Trim();
         if (!CanMonitor) Disable();
+        Alerts = NormalizeRules(Alerts);
+        ShutdownRules = NormalizeRules(ShutdownRules);
         if (Left is double x && !double.IsFinite(x)) Left = null;
         if (Top is double y && !double.IsFinite(y)) Top = null;
         Look = WidgetLook.Normalize(Look ?? new());
@@ -48,5 +54,39 @@ public sealed class MsiPsuSettings
         if (WindowTop is double wt && !double.IsFinite(wt)) WindowTop = null;
         WindowWidth = double.IsFinite(WindowWidth) ? System.Math.Clamp(WindowWidth, 320, 7680) : 960;
         WindowHeight = double.IsFinite(WindowHeight) ? System.Math.Clamp(WindowHeight, 240, 4320) : 540;
+    }
+
+    private static List<AlertRule> NormalizeRules(List<AlertRule>? rules) =>
+        AlertRule.Normalize(rules?.Where(r => r != null && AlertReading.Find(r.Reading)?.Psu == true).ToList());
+
+    public MsiPsuServiceSettings ForService() => new()
+    {
+        Enabled = Enabled, AcceptedNotice = AcceptedNotice, DeviceId = DeviceId,
+        ShutdownRules = ShutdownRules.Select(r => new AlertRule
+        {
+            Id = r.Id, Name = r.Name, Enabled = r.Enabled, Reading = r.Reading,
+            Below = r.Below, Value = r.Value, Seconds = r.Seconds,
+        }).ToList(),
+    };
+}
+
+/// <summary>Machine-wide consent and protection only; no card layout or interactive alarms.</summary>
+public sealed class MsiPsuServiceSettings
+{
+    public bool Enabled { get; set; }
+    public int AcceptedNotice { get; set; }
+    public string DeviceId { get; set; } = "";
+    public List<AlertRule> ShutdownRules { get; set; } = new();
+    [JsonIgnore]
+    public bool CanMonitor => Enabled && AcceptedNotice == MsiPsuSettings.CurrentConsent && !string.IsNullOrWhiteSpace(DeviceId);
+
+    public MsiPsuSettings ToSettings()
+    {
+        var result = new MsiPsuSettings
+        {
+            Enabled = Enabled, AcceptedNotice = AcceptedNotice, DeviceId = DeviceId, ShutdownRules = ShutdownRules,
+        };
+        result.Normalize();
+        return result;
     }
 }

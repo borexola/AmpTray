@@ -40,7 +40,7 @@ public sealed class ShutdownSettings
     public static string SensorName(int i) => Loc.T(SensorKeys[Math.Clamp(i, 0, 4)]);
 }
 
-public enum ShutdownRule { Temperature, Wires, Fault, Power, GpuTemperature }
+public enum ShutdownRule { Temperature, Wires, Fault, Power, GpuTemperature, Psu }
 
 /// <summary>A rule that is timing. <paramref name="Card"/> is the id of the other card it is on; "" = the main card.</summary>
 public sealed record PendingRule(ShutdownRule Rule, string Condition, TimeSpan Remaining, string Card = "");

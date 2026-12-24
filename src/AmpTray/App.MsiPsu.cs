@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using AmpTray.Platform;
 using AmpTray.Psu;
+using AmpTray.Service;
+using System.Windows.Threading;
 
 namespace AmpTray;
 
@@ -15,10 +17,34 @@ public partial class App : IMsiPsuSettingsHost
     private MsiPsuWindow? _msiPsuWindow;
     private System.Windows.Forms.ToolStripMenuItem? _psuShowItem, _mainShowItem;
     private System.Windows.Forms.ContextMenuStrip? _psuMenu;
+    private readonly MsiPsuProtection _psuProtection = new();
+    private DispatcherTimer? _psuTimer;
+    private bool _psuCanRun, _psuFromService;
+    private MsiPsuState _psuServiceState = new(false, null, "");
+    internal static Func<bool> PsuServiceRunning { get; set; } = ServiceManager.IsRunningCached;
 
     public IReadOnlyList<MsiPsuDevice> DiscoverMsiPsus() =>
         (_msiPsuAccess ??= MsiPsuAccessFactory()).Discover();
-    public MsiPsuState MsiPsuState => _msiPsuMonitor?.State ?? new(false, null, "");
+    public MsiPsuState MsiPsuState => !_psuCanRun ? new(false, null, "")
+        : _psuFromService ? _psuServiceState : _msiPsuMonitor?.State ?? new(false, null, "");
+
+    private void RefreshPsuMonitoring()
+    {
+        if (!_psuCanRun) return;
+        _psuFromService = PsuServiceRunning();
+        _msiPsuMonitor?.Configure(_psuFromService ? new() : _settings.MsiPsu, _settings.PollMs);
+        if (_psuFromService)
+            _psuServiceState = MsiPsuServiceFeed.Read(_settings.MsiPsu, _settings.Shutdown, _settings.PollMs, DateTime.Now);
+        UpdatePsuProtection();
+    }
+
+    private void UpdatePsuProtection()
+    {
+        _msiPsuWindow?.Update(MsiPsuState);
+        _psuProtection.MaxGap = TimeSpan.FromSeconds(Math.Max(10, _settings.PollMs * 4 / 1000.0));
+        UpdateAlerts(false, false);
+        EvaluateShutdown(false, false);
+    }
 
     private void ApplyMsiPsu()
     {
@@ -35,6 +61,8 @@ public partial class App : IMsiPsuSettingsHost
         }
         if (!options.CanMonitor || !present)
         {
+            _psuCanRun = false;
+            _psuTimer?.Stop();
             // Keep an accepted preference across temporary disconnection, but no worker/panel on a
             // PC where the selected PSU is absent. Discovery never opens a device.
             _settings.PsuWidgetAvailable = false;
@@ -43,8 +71,10 @@ public partial class App : IMsiPsuSettingsHost
                 _settingsWindow.Owner = null;
             _msiPsuWindow?.CloseForDisable();
             _msiPsuWindow = null;
+            UpdatePsuProtection();
             return;
         }
+        _psuCanRun = true;
         _settings.PsuWidgetAvailable = options.ShowPanel;
         if (_msiPsuMonitor == null)
         {
@@ -55,11 +85,17 @@ public partial class App : IMsiPsuSettingsHost
                     Dispatcher.BeginInvoke(() =>
                     {
                         // Read current state, so a queued sample cannot resurrect a disabled panel.
-                        if (_settings.MsiPsu.CanMonitor) _msiPsuWindow?.Update(MsiPsuState);
+                        UpdatePsuProtection();
                     });
             };
         }
-        _msiPsuMonitor.Configure(options, _settings.PollMs);
+        if (_psuTimer == null)
+        {
+            _psuTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            _psuTimer.Tick += (_, _) => RefreshPsuMonitoring();
+        }
+        RefreshPsuMonitoring();
+        _psuTimer.Start();
         if (_msiPsuWindow == null)
         {
             if (options.Left == null && _window != null && double.IsFinite(_window.Left) && double.IsFinite(_window.Top))
@@ -89,7 +125,8 @@ public partial class App : IMsiPsuSettingsHost
         _msiPsuWindow.ApplyLook(_settings.ClickThrough, _settings.ShowFps);
         _msiPsuWindow.ShowGpu(_lastGpu, _gpuStats);
         _msiPsuWindow.Update(MsiPsuState);
-        if (_alerting) _msiPsuWindow.ShowAlert("WireView / GPU: " + _alertMessage, _settings.FlashWidget);
+        _msiPsuWindow.SetShutdownArmed(_settings.Shutdown.Enabled, ArmedRules());
+        if (_alerting) _msiPsuWindow.ShowAlert(_alertMessage, _settings.FlashWidget);
         else _msiPsuWindow.HideAlert();
         _msiPsuWindow.ShowShutdownPending(_pending.OrderBy(p => p.Remaining).FirstOrDefault(), Math.Max(0, _pending.Count - 1));
         ShowMsiPsu();
@@ -168,6 +205,7 @@ public partial class App : IMsiPsuSettingsHost
 
     private void CloseMsiPsu()
     {
+        _psuTimer?.Stop();
         _psuMenu?.Dispose();
         _psuMenu = null;
         _msiPsuMonitor?.Dispose();

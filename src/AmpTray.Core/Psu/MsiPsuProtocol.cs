@@ -65,7 +65,7 @@ public static class MsiPsuProtocol
         return Math.ScaleB(word & 0x07FF, exponent);
     }
 
-    private static double Maximum(int index) => index switch
+    internal static double Maximum(int index) => index switch
     {
         // Broad corruption envelopes, NOT vendor limits, calibration bounds, or
         // protection thresholds. In particular, pin overloads above 18 A and PSU

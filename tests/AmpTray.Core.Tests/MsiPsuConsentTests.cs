@@ -15,7 +15,8 @@ public sealed class MsiPsuConsentTests
     [Theory]
     [InlineData(false, 0, "fixture")]
     [InlineData(true, 0, "fixture")]
-    [InlineData(true, 2, "fixture")]
+    [InlineData(true, 1, "fixture")]
+    [InlineData(true, 3, "fixture")]
     [InlineData(false, 1, "fixture")]
     [InlineData(true, 1, "")]
     public async Task UnacceptedOrDisabledSettingsNeverDiscoverOpenOrRead(bool enabled, int accepted, string id)
@@ -171,12 +172,13 @@ public sealed class MsiPsuConsentTests
         s.MsiPsu = Accepted();
         var restored = Settings.Normalize(JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(s))!);
         Assert.True(restored.MsiPsu.CanMonitor);
-        Assert.DoesNotContain("MsiPsu", JsonSerializer.Serialize(ServiceSettings.FromUser(s)));
+        Assert.True(ServiceSettings.FromUser(s).MsiPsu.CanMonitor);
+        Assert.DoesNotContain("\"Alerts\"", JsonSerializer.Serialize(ServiceSettings.FromUser(s).MsiPsu));
         restored.MsiPsu.Disable();
         Assert.Equal(0, restored.MsiPsu.AcceptedNotice);
     }
 
-    private static MsiPsuSettings Accepted() => new() { Enabled = true, AcceptedNotice = 1, DeviceId = "fixture" };
+    private static MsiPsuSettings Accepted() => new() { Enabled = true, AcceptedNotice = MsiPsuSettings.CurrentConsent, DeviceId = "fixture" };
 
     private sealed class GatedAccess : IMsiPsuAccess
     {

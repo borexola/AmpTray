@@ -1,0 +1,276 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using AmpTray.Psu;
+using AmpTray.Service;
+using Xunit;
+
+namespace AmpTray.Tests;
+
+public sealed class MsiPsuProtectionTests
+{
+    private static readonly DateTime Start = new(2026, 1, 1, 12, 0, 0);
+    internal static MsiPsuSnapshot Sample(DateTime at, double delta = 5) => new(at, new double[]
+    {
+        20, 1, 1, 1, 1, 1, 1, 1, 1 + delta, 0, 0, 0, 0, 0, 0,
+        500, 92, 35, 800, 12, 5, 3.3,
+    });
+    private static MsiPsuSettings Options() => new()
+    {
+        Enabled = true, AcceptedNotice = MsiPsuSettings.CurrentConsent, DeviceId = "fixture",
+        ShutdownRules = new() { new() { Id = "delta", Reading = AlertReading.PsuDelta1, Value = 4, Seconds = 10 } },
+        Alerts = new() { new() { Id = "alarm", Reading = AlertReading.PsuDelta1, Value = 4, Seconds = 0 } },
+    };
+
+    [Fact]
+    public void DeltaUsesAllSixPinsSeparatelyIncludingZeros()
+    {
+        var sample = Sample(Start);
+        Assert.Equal(5, sample.Connector1DeltaA);
+        Assert.Equal(0, sample.Connector2DeltaA);
+        Assert.Equal(6, AlertReading.Find(AlertReading.PsuCurrent1)!.PsuValue(sample));
+        Assert.Equal(0, AlertReading.Find(AlertReading.PsuCurrent2)!.PsuValue(sample));
+        Assert.Equal(12, AlertReading.Find(AlertReading.Psu12V)!.PsuValue(sample));
+        Assert.Equal(35, AlertReading.Find(AlertReading.PsuTemp)!.PsuValue(sample));
+        Assert.All(AlertReading.PsuReadings, r => Assert.Null(r.PsuValue(null)));
+        Assert.DoesNotContain(AlertReading.All, r => r.Psu);
+    }
+
+    [Fact]
+    public void ShutdownNeedsTimeAndFreshConfirmationNotRepeatedGpuOrUiTicks()
+    {
+        var rules = new MsiPsuProtection();
+        var cfg = Options();
+        var first = Sample(Start);
+        Assert.Null(rules.EvaluateShutdown(first, Start, cfg, true).Triggered);
+        Assert.Null(rules.EvaluateShutdown(first, Start.AddSeconds(10), cfg, true).Triggered);
+        Assert.NotNull(rules.EvaluateShutdown(Sample(Start.AddSeconds(10)), Start.AddSeconds(10), cfg, true).Triggered);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("stale")]
+    [InlineData("disarmed")]
+    [InlineData("disabled")]
+    [InlineData("consent")]
+    [InlineData("clock")]
+    public void InvalidSourceOrPermissionCancelsPendingAndRequiresANewHold(string kind)
+    {
+        var rules = new MsiPsuProtection();
+        var cfg = Options();
+        rules.EvaluateShutdown(Sample(Start), Start, cfg, true);
+        MsiPsuSnapshot? next = Sample(Start.AddSeconds(5));
+        var now = Start.AddSeconds(5);
+        if (kind == "missing") next = null;
+        if (kind == "stale") { next = Sample(Start); now = Start.AddSeconds(11); }
+        if (kind == "disabled") cfg.Enabled = false;
+        if (kind == "consent") cfg.AcceptedNotice = 1;
+        if (kind == "clock") now = Start.AddSeconds(-1);
+        Assert.Empty(rules.EvaluateShutdown(next, now, cfg, kind != "disarmed").Pending);
+        cfg = Options();
+        var resumed = Start.AddSeconds(20);
+        Assert.Null(rules.EvaluateShutdown(Sample(resumed), resumed, cfg, true).Triggered);
+        Assert.Equal(TimeSpan.FromSeconds(10), Assert.Single(rules.EvaluateShutdown(Sample(resumed), resumed, cfg, true).Pending).Remaining);
+    }
+
+    [Fact]
+    public void EditsHaveANewPendingIdentityAndRemovedRulesDisappear()
+    {
+        var monitor = new MsiPsuProtection();
+        var cfg = Options();
+        string old = Assert.Single(monitor.EvaluateShutdown(Sample(Start), Start, cfg, true).Pending).Card;
+        cfg.ShutdownRules[0].Value = 3;
+        var next = Assert.Single(monitor.EvaluateShutdown(Sample(Start.AddSeconds(9)), Start.AddSeconds(9), cfg, true).Pending);
+        Assert.NotEqual(old, next.Card);
+        Assert.Equal(TimeSpan.FromSeconds(10), next.Remaining);
+        cfg.ShutdownRules.Clear();
+        Assert.Empty(monitor.EvaluateShutdown(Sample(Start.AddSeconds(10)), Start.AddSeconds(10), cfg, true).Pending);
+    }
+
+    [Fact]
+    public void CancelSuppressesOnlyActiveRuleUntilClearGraceThenRearms()
+    {
+        var monitor = new MsiPsuProtection();
+        var cfg = Options();
+        var p = Assert.Single(monitor.EvaluateShutdown(Sample(Start), Start, cfg, true).Pending);
+        monitor.Suppress(p.Card);
+        Assert.Empty(monitor.EvaluateShutdown(Sample(Start.AddSeconds(1)), Start.AddSeconds(1), cfg, true).Pending);
+        Assert.Empty(monitor.EvaluateShutdown(Sample(Start.AddSeconds(9), 0), Start.AddSeconds(9), cfg, true).Pending);
+        Assert.Empty(monitor.EvaluateShutdown(Sample(Start.AddSeconds(12), 0), Start.AddSeconds(12), cfg, true).Pending);
+        var next = Assert.Single(monitor.EvaluateShutdown(Sample(Start.AddSeconds(13)), Start.AddSeconds(13), cfg, true).Pending);
+        Assert.Equal(TimeSpan.FromSeconds(10), next.Remaining);
+    }
+
+    [Fact]
+    public void BriefDipKeepsHoldButCannotTriggerUntilFreshBeyondLimit()
+    {
+        var monitor = new MsiPsuProtection();
+        var cfg = Options();
+        monitor.EvaluateShutdown(Sample(Start), Start, cfg, true);
+        monitor.EvaluateShutdown(Sample(Start.AddSeconds(5)), Start.AddSeconds(5), cfg, true);
+        Assert.Null(monitor.EvaluateShutdown(Sample(Start.AddSeconds(10), 0), Start.AddSeconds(10), cfg, true).Triggered);
+        Assert.NotNull(monitor.EvaluateShutdown(Sample(Start.AddSeconds(11)), Start.AddSeconds(11), cfg, true).Triggered);
+    }
+
+    [Fact]
+    public void ConnectorsAreIndependentAndHiddenPanelsStillProtect()
+    {
+        var monitor = new MsiPsuProtection();
+        var cfg = Options();
+        cfg.ShowPanel = cfg.ShowConnector1 = cfg.ShowConnector2 = false;
+        cfg.ShutdownRules.Add(new() { Id = "other", Reading = AlertReading.PsuDelta2, Value = 4, Seconds = 10 });
+        Assert.Single(monitor.EvaluateShutdown(Sample(Start), Start, cfg, true).Pending);
+        var p = monitor.EvaluateShutdown(Sample(Start.AddSeconds(10)), Start.AddSeconds(10), cfg, true).Triggered;
+        Assert.NotNull(p);
+        Assert.Contains("connector 1", p.Condition);
+    }
+
+    [Fact]
+    public void BelowVoltageAndZeroHoldStillRequireTenSeconds()
+    {
+        var monitor = new MsiPsuProtection();
+        var cfg = Options();
+        cfg.ShutdownRules[0] = new() { Reading = AlertReading.Psu12V, Below = true, Value = 12.1, Seconds = 0 };
+        Assert.Equal(TimeSpan.FromSeconds(10), Assert.Single(monitor.EvaluateShutdown(Sample(Start), Start, cfg, true).Pending).Remaining);
+        Assert.Null(monitor.EvaluateShutdown(Sample(Start.AddSeconds(9)), Start.AddSeconds(9), cfg, true).Triggered);
+        Assert.NotNull(monitor.EvaluateShutdown(Sample(Start.AddSeconds(10)), Start.AddSeconds(10), cfg, true).Triggered);
+    }
+
+    [Fact]
+    public void AlarmsNeedFreshSamplesAndClearImmediatelyOnTelemetryLoss()
+    {
+        var monitor = new MsiPsuProtection();
+        var cfg = Options();
+        var sample = Sample(Start);
+        Assert.Empty(monitor.EvaluateAlerts(sample, Start, cfg));
+        Assert.Empty(monitor.EvaluateAlerts(sample, Start.AddSeconds(1), cfg));
+        Assert.Single(monitor.EvaluateAlerts(Sample(Start.AddSeconds(2)), Start.AddSeconds(2), cfg));
+        Assert.Empty(monitor.EvaluateAlerts(null, Start.AddSeconds(3), cfg));
+        Assert.Empty(monitor.EvaluateAlerts(Sample(Start.AddSeconds(4)), Start.AddSeconds(4), cfg));
+    }
+
+    [Fact]
+    public void ServiceCopyPreservesRulesWithoutSharingUiObjectsOrAlarmOptions()
+    {
+        var cfg = Options();
+        cfg.Look.Opacity = .4;
+        var user = new Settings { MsiPsu = cfg };
+        var service = ServiceSettings.FromUser(user);
+        Assert.True(service.MsiPsu.CanMonitor);
+        Assert.DoesNotContain("\"Alerts\"", JsonSerializer.Serialize(service.MsiPsu));
+        Assert.DoesNotContain("\"Look\"", JsonSerializer.Serialize(service.MsiPsu));
+        service.MsiPsu.ShutdownRules[0].Value = 20;
+        Assert.Equal(4, cfg.ShutdownRules[0].Value);
+        var restored = JsonSerializer.Deserialize<MsiPsuSettings>(JsonSerializer.Serialize(cfg))!;
+        restored.Normalize();
+        Assert.Single(restored.Alerts);
+        Assert.Single(restored.ShutdownRules);
+        restored.AcceptedNotice = 1;
+        restored.Normalize();
+        Assert.False(restored.CanMonitor); // old app-only permission never enables service polling
+    }
+
+    [Fact]
+    public void NormalizeDropsForeignRulesAndBoundsNumbers()
+    {
+        var cfg = Options();
+        cfg.ShutdownRules.Add(new() { Reading = AlertReading.WireCurrent });
+        cfg.ShutdownRules[0].Value = double.NaN;
+        cfg.ShutdownRules[0].Seconds = -50;
+        cfg.Normalize();
+        Assert.Equal(2, Assert.Single(cfg.ShutdownRules).Value);
+        Assert.Equal(0, cfg.ShutdownRules[0].Seconds);
+    }
+
+    [Fact]
+    public void ServiceFeedRejectsStaleMismatchedAndMalformedReadings()
+    {
+        using var dir = new TempDir();
+        ServiceSettings.FolderOverride = dir.Path;
+        try
+        {
+            var settings = Options();
+            var cfg = new ServiceSettings { MsiPsu = settings.ForService() };
+            var now = DateTime.Now;
+            MsiPsuServiceFeed.Publish(new(true, Sample(now), ""), cfg);
+            Assert.Equal(5, MsiPsuServiceFeed.Read(settings, cfg.Shutdown, cfg.PollMs, DateTime.Now).Sample!.Connector1DeltaA);
+            Assert.Null(MsiPsuServiceFeed.Read(settings, cfg.Shutdown, cfg.PollMs, now.AddSeconds(6)).Sample);
+            settings.ShutdownRules[0].Value++;
+            Assert.Null(MsiPsuServiceFeed.Read(settings, cfg.Shutdown, cfg.PollMs, DateTime.Now).Sample);
+            cfg.MsiPsu = settings.ForService();
+            MsiPsuServiceFeed.Publish(new(true, null, "Unavailable"), cfg);
+            Assert.Equal("Unavailable", MsiPsuServiceFeed.Read(settings, cfg.Shutdown, cfg.PollMs, DateTime.Now).Status);
+            File.WriteAllText(MsiPsuServiceFeed.FilePath, "{}");
+            Assert.Null(MsiPsuServiceFeed.Read(settings, cfg.Shutdown, cfg.PollMs, DateTime.Now).Sample);
+        }
+        finally { ServiceSettings.FolderOverride = null; }
+    }
+
+    [Fact]
+    public async Task BackgroundReaderNeedsNewConsentAndStopsWithoutAnyUi()
+    {
+        using var dir = new TempDir();
+        var logField = typeof(ServiceSettings).GetField("_log", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var previousLog = logField.GetValue(null);
+        logField.SetValue(null, null);
+        ServiceSettings.FolderOverride = dir.Path;
+        try
+        {
+            var cfg = new ServiceSettings { MsiPsu = Options().ForService(), PollMs = 500, LogFolder = dir.Path };
+            cfg.MsiPsu.AcceptedNotice = 1; // app-only consent from the previous beta
+            Assert.True(cfg.TrySave());
+            // These three writes deliberately happen faster than Windows' file timestamp granularity.
+            File.SetLastWriteTimeUtc(ServiceSettings.FilePath, Start);
+            var access = new BackgroundAccess();
+            using var service = new BackgroundMonitor(access);
+            var reload = typeof(BackgroundMonitor).GetMethod("ReloadIfChanged", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            reload.Invoke(service, null); // exercise the real settings-to-reader boundary without starting unrelated GPU/meter pollers
+            Assert.Equal(0, access.Opens);
+            cfg.MsiPsu.AcceptedNotice = MsiPsuSettings.CurrentConsent;
+            Assert.True(cfg.TrySave());
+            File.SetLastWriteTimeUtc(ServiceSettings.FilePath, Start.AddSeconds(1));
+            reload.Invoke(service, null);
+            await access.Ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, access.Opens);
+            cfg.MsiPsu.Enabled = false;
+            Assert.True(cfg.TrySave());
+            File.SetLastWriteTimeUtc(ServiceSettings.FilePath, Start.AddSeconds(2));
+            reload.Invoke(service, null);
+            await access.Closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, access.Opens);
+            Assert.Null(MsiPsuServiceFeed.Read(cfg.MsiPsu.ToSettings(), cfg.Shutdown, cfg.PollMs, DateTime.Now).Sample);
+        }
+        finally
+        {
+            logField.SetValue(null, previousLog);
+            ServiceSettings.FolderOverride = null;
+        }
+    }
+
+    private sealed class BackgroundAccess : IMsiPsuAccess
+    {
+        public int Opens;
+        public TaskCompletionSource Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public IReadOnlyList<MsiPsuDevice> Discover() => throw new InvalidOperationException("No UI discovery expected.");
+        public IMsiPsuConnection Open(MsiPsuDevice device, CancellationToken token)
+        {
+            Interlocked.Increment(ref Opens);
+            return new Connection(this);
+        }
+        private sealed class Connection(BackgroundAccess access) : IMsiPsuConnection
+        {
+            public MsiPsuSnapshot? Read(CancellationToken token)
+            {
+                access.Ready.TrySetResult();
+                return Sample(DateTime.Now);
+            }
+            public void Dispose() => access.Closed.TrySetResult();
+        }
+    }
+}

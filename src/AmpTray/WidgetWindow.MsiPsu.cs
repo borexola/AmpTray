@@ -17,6 +17,7 @@ public partial class WidgetWindow
     private TextBlock? _psuSummaryTitle, _psuFirstTitle, _psuSecondTitle, _psuNote;
     private readonly List<TextBlock> _psuSummaryValues = new();
     private readonly List<(TextBlock Value, ScaleTransform Fill)> _psuCurrents = new();
+    private TextBlock? _psuDelta1, _psuDelta2;
 
     /// <summary>Use the same widget shell/view engine for PSU telemetry, without manufacturing WireView samples.</summary>
     internal void ConfigureMsiPsu(MsiPsuSettings options)
@@ -36,6 +37,8 @@ public partial class WidgetWindow
             _psuSecond = PsuSection(out _psuSecondTitle);
             AddPsuCurrents(_psuFirst);
             AddPsuCurrents(_psuSecond);
+            _psuDelta1 = AddPsuDelta(_psuFirst);
+            _psuDelta2 = AddPsuDelta(_psuSecond);
             _psuNote = new TextBlock { FontSize = 10, Margin = new Thickness(0, 8, 0, 0), TextWrapping = TextWrapping.Wrap };
             _psuNote.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
             // A section of its own stays visible when either connector group is hidden.
@@ -46,7 +49,7 @@ public partial class WidgetWindow
             Body.Children.Insert(3, _psuSecond);
             Body.Children.Insert(4, noteSection);
         }
-        SetMeterless(true); // no GPU cable-power comparison, WireView voltages, faults or protection badges
+        SetMeterless(true); // no GPU cable-power comparison, WireView voltages or faults
         SetPanels(false, false, false, false, options.Look.ShowGpu);
         _psuSummary.Visibility = Vis(options.ShowSummary);
         _psuFirst!.Visibility = Vis(options.ShowConnector1);
@@ -57,7 +60,6 @@ public partial class WidgetWindow
         StatusText.TextWrapping = TextWrapping.Wrap;
         StatusText.MaxWidth = 250;
         SetRecording(false, null);
-        SetShutdownArmed(false, "");
         SetClearFaultsAllowed(false);
         AutomationProperties.SetName(SettingsButton, "PSU settings");
         RenderMsiPsu();
@@ -91,6 +93,8 @@ public partial class WidgetWindow
         _psuFirstTitle!.Text = Loc.T("Connector 1 — PSU-side currents");
         _psuSecondTitle!.Text = Loc.T("Connector 2 — PSU-side currents");
         _psuNote!.Text = Loc.T("No connector temperature or per-pin voltage sensors.");
+        _psuDelta1!.Text = "ΔA  " + PsuValue(sample?.Connector1DeltaA, "0.000", "A");
+        _psuDelta2!.Text = "ΔA  " + PsuValue(sample?.Connector2DeltaA, "0.000", "A");
         for (int i = 0; i < 12; i++)
         {
             double? value = sample == null ? null : i < 6 ? sample.Connector1Amps[i] : sample.Connector2Amps[i - 6];
@@ -98,6 +102,15 @@ public partial class WidgetWindow
             // Fixed display scale only, not a safety/protection threshold.
             _psuCurrents[i].Fill.ScaleX = Math.Clamp((value ?? 0) / 10, 0, 1);
         }
+    }
+
+    private static TextBlock AddPsuDelta(StackPanel panel)
+    {
+        var text = new TextBlock { FontSize = 11, Margin = new Thickness(0, 4, 0, 0),
+            ToolTip = Loc.T("Current delta: highest minus lowest of the six pins on this connector.") };
+        text.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+        panel.Children.Add(text);
+        return text;
     }
 
     private static StackPanel PsuSection(out TextBlock title)

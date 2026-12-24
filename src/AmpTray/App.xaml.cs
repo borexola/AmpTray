@@ -287,7 +287,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         {
             _window?.ShowAlert(_alertMessage, _settings.FlashWidget);
             foreach (var win in _cardWidgets.Values) win.ShowAlert(_alertMessage, _settings.FlashWidget);
-            _msiPsuWindow?.ShowAlert("WireView / GPU: " + _alertMessage, _settings.FlashWidget);
+            _msiPsuWindow?.ShowAlert(_alertMessage, _settings.FlashWidget);
         }
         RefreshMenu(); // the "Show {card}" items
     }
@@ -321,6 +321,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         bool hadSomething = _pending.Count > 0 || _countdown != null;
         _shutdown.Reset();
         _customAlerts.Reset(); // time spent asleep counts for an alert no more than for a shutdown
+        _psuProtection.Reset();
         foreach (var w in _extras) { w.Rules.Reset(); w.Alerts.Reset(); }
         _pending = Array.Empty<PendingRule>();
         _window?.ShowShutdownPending(null, 0);
@@ -609,11 +610,11 @@ public partial class App : System.Windows.Application, ISettingsHost
 
         if (_alerting) StartAlert(_alertMessage, raise: false); // re-run with the new alert options
 
-        var rules = ShutdownMonitor.ActiveRuleDescriptions(s.Shutdown).ToList();
-        _window.SetShutdownArmed(s.Shutdown.Enabled, rules.Count == 0 ? Loc.T("(no rules enabled)") : string.Join("\n", rules));
+        _window.SetShutdownArmed(s.Shutdown.Enabled, ArmedRules());
         foreach (var win in _cardWidgets.Values) win.SetShutdownArmed(s.Shutdown.Enabled, ArmedRules());
         if (!s.Shutdown.Enabled)
         {
+            _psuProtection.ResetShutdown();
             _shutdown.Reset();
             foreach (var w in _extras) w.Rules.Reset();
             _pending = Array.Empty<PendingRule>();
@@ -1184,6 +1185,8 @@ public partial class App : System.Windows.Application, ISettingsHost
     private string ArmedRules()
     {
         var rules = ShutdownMonitor.ActiveRuleDescriptions(_settings.Shutdown).ToList();
+        if (_settings.MsiPsu.CanMonitor)
+            rules.AddRange(_settings.MsiPsu.ShutdownRules.Where(r => r.Enabled).Select(r => r.Describe()));
         return rules.Count == 0 ? Loc.T("(no rules enabled)") : string.Join("\n", rules);
     }
 
@@ -1420,6 +1423,8 @@ public partial class App : System.Windows.Application, ISettingsHost
             }
             result = new ShutdownEvaluation(all, triggered);
         }
+        var psuResult = _psuProtection.EvaluateShutdown(MsiPsuState.Sample, now, _settings.MsiPsu, cfg.Enabled);
+        result = new ShutdownEvaluation(result.Pending.Concat(psuResult.Pending).ToList(), psuResult.Triggered ?? result.Triggered);
         _pending = result.Pending;
 
         var next = _pending.OrderBy(p => p.Remaining).FirstOrDefault();
@@ -1454,7 +1459,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         {
             // When the background service is running it issues the shutdown (it also covers the time
             // before sign-in); the widget keeps showing the banner and offers Cancel.
-            if (ServiceManager.IsRunningCached())
+            if (result.Triggered.Rule == ShutdownRule.Psu ? _psuFromService : ServiceManager.IsRunningCached())
             {
                 if (!_deferredToService)
                 {
@@ -1479,7 +1484,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     private void TriggerShutdown(PendingRule p)
     {
         var cfg = _settings.Shutdown;
-        string reason = $"{ShutdownMonitor.Describe(p.Rule, cfg)}: {p.Condition}";
+        string reason = p.Rule == ShutdownRule.Psu ? p.Condition : $"{ShutdownMonitor.Describe(p.Rule, cfg)}: {p.Condition}";
         string folder = _settings.LogFolder;
 
         if (cfg.CountdownSeconds <= 0)
@@ -1517,7 +1522,8 @@ public partial class App : System.Windows.Application, ISettingsHost
     /// <summary>Stops one rule on the card it is on until its condition clears.</summary>
     private void SuppressRule(PendingRule p)
     {
-        if (p.Card.Length == 0) _shutdown.Suppress(new[] { p.Rule });
+        if (p.Rule == ShutdownRule.Psu) _psuProtection.Suppress(p.Card);
+        else if (p.Card.Length == 0) _shutdown.Suppress(new[] { p.Rule });
         else _extras.FirstOrDefault(w => w.Card.Id == p.Card)?.Rules.Suppress(new[] { p.Rule });
     }
 
@@ -1535,6 +1541,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         bool hadSomething = _pending.Count > 0 || _countdown != null || _deferredToService;
         // Every rule that is timing here, including one in a brief dip that is not shown as pending.
         var rules = _shutdown.SuppressActive().Union(_pending.Where(p => p.Card.Length == 0).Select(p => p.Rule)).ToList();
+        _psuProtection.Suppress();
         _shutdown.Suppress(rules);
         foreach (var w in _extras)
             w.Rules.Suppress(w.Rules.SuppressActive().Union(_pending.Where(p => p.Card == w.Card.Id).Select(p => p.Rule)).ToList());
@@ -1571,6 +1578,8 @@ public partial class App : System.Windows.Application, ISettingsHost
         if (_countdown != null) return;
         var cfg = _settings.Shutdown;
         var rules = ShutdownMonitor.ActiveRuleDescriptions(cfg).ToList();
+        if (_settings.MsiPsu.CanMonitor)
+            rules.AddRange(_settings.MsiPsu.ShutdownRules.Where(r => r.Enabled).Select(r => r.Describe()));
         string what = cfg.CountdownSeconds <= 0
             ? Loc.T("With your settings Windows would shut down immediately, with no countdown.")
             : Loc.F("With your settings this countdown would run for {0} s.", cfg.CountdownSeconds);
@@ -1633,6 +1642,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             win.SetAlertedTemps(AlertMonitor.AlertedTemps(own, _settings.CustomAlerts, w.Last));
         }
         _raised = _extras.Count == 0 ? mine : mine.Concat(perCard.SelectMany(p => p.Raised)).ToList();
+        _raised = _raised.Concat(_psuProtection.EvaluateAlerts(MsiPsuState.Sample, now, _settings.MsiPsu)).ToList();
 
         // A fault stays what it was while the device is away: it has not been seen to clear.
         ushort active = _faultStatus;
@@ -1681,7 +1691,7 @@ public partial class App : System.Windows.Application, ISettingsHost
                 _alertMessage = message;
                 _window?.ShowAlert(message, _settings.FlashWidget);
                 foreach (var win in _cardWidgets.Values) win.ShowAlert(message, _settings.FlashWidget);
-                _msiPsuWindow?.ShowAlert("WireView / GPU: " + message, _settings.FlashWidget);
+                _msiPsuWindow?.ShowAlert(message, _settings.FlashWidget);
                 _alert.SetMessage(AlertTitle, message);
             }
         }
@@ -1708,7 +1718,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         _window?.HideAlert();
         _window?.ShowAlert(message, _settings.FlashWidget);
         _msiPsuWindow?.HideAlert();
-        _msiPsuWindow?.ShowAlert("WireView / GPU: " + message, _settings.FlashWidget);
+        _msiPsuWindow?.ShowAlert(message, _settings.FlashWidget);
         foreach (var win in _cardWidgets.Values)
         {
             win.HideAlert();

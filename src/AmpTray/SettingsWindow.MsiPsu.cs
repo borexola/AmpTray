@@ -26,12 +26,13 @@ public partial class SettingsWindow
         catch { _msiPsuDevices = Array.Empty<MsiPsuDevice>(); }
     }
 
-    internal const string PsuRiskNotice =
-        "Experimental read-only monitoring for the MSI MPG Ai1300TS PCIE5.\n\n" +
-        "AmpTray sends sensor-query messages to read PSU telemetry. It does not change PSU settings, fan controls, protection settings or firmware, and cannot clear PSU faults.\n\n" +
-        "This is unofficial software, not tested or endorsed by MSI. Read-only does not mean risk-free. You use it at your own risk. The author accepts no responsibility for damage, loss or other consequences.\n\n" +
-        "Monitoring runs while AmpTray is open and remains enabled on future launches until you switch it off. It does not provide PSU fault protection or automatic shutdown.\n\n" +
-        "Enable read-only monitoring?";
+    internal static string PsuRiskNotice => string.Join("\n\n",
+        Loc.T("Experimental read-only monitoring for the MSI MPG Ai1300TS PCIE5."),
+        Loc.T("AmpTray sends sensor-query messages to read PSU telemetry. It does not change PSU settings, fan controls, protection settings or firmware, and cannot clear PSU faults."),
+        Loc.T("This is unofficial software, not tested or endorsed by MSI. Read-only does not mean risk-free. You use it at your own risk. The author accepts no responsibility for damage, loss or other consequences."),
+        Loc.T("Monitoring remains enabled until you switch it off. The Windows service reads the PSU and runs armed shutdown rules after Quit and before sign-in. Without the service, keep the app open. Alarms require the app to stay open."),
+        Loc.T("PSU shutdown rules are optional and disarmed by default. They shut down Windows, not the PSU's own protection settings. Missing or stale readings cannot provide protection."),
+        Loc.T("Enable read-only monitoring?"));
 
     private void BuildMsiPsuEntry()
     {
@@ -61,12 +62,13 @@ public partial class SettingsWindow
             {
                 enable.IsChecked = false; // requesting the dialog is not permission to read
                 if (picker.SelectedItem is not ComboBoxItem { Tag: MsiPsuDevice device }) return;
-                if (MessageBox.Show(this, Loc.T(PsuRiskNotice), Loc.T("Read-only PSU monitoring — accept the risk"),
+                if (MessageBox.Show(this, PsuRiskNotice, Loc.T("Read-only PSU monitoring — accept the risk"),
                     MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                bool newDevice = !string.Equals(options.DeviceId, device.Id, StringComparison.OrdinalIgnoreCase);
                 options.DeviceId = device.Id;
                 options.AcceptedNotice = MsiPsuSettings.CurrentConsent;
                 options.Enabled = true;
-                options.Look = WidgetLook.From(_s);
+                if (newDevice) options.Look = WidgetLook.From(_s);
                 Changed();
                 ShowPage("PSU");
             };
@@ -111,6 +113,16 @@ public partial class SettingsWindow
         Toggle(Loc.T("GPU"), Loc.T("GPU readings remain available on the PSU card."),
             () => options.Look.ShowGpu, v => options.Look.ShowGpu = v);
         Toggle(Loc.T("GPU temperature"), null, () => options.Look.ShowGpuTemp, v => options.Look.ShowGpuTemp = v);
+        Header(Loc.T("PSU alarms and shutdown"), null);
+        Note(Loc.T("Set separate thresholds for each connector's highest current and current delta, plus PSU temperature, power, rail voltages and fan speed."));
+        foreach (var (label, page) in new[] { ("PSU alarm thresholds", "Alerts"), ("PSU shutdown thresholds", "Auto shutdown") })
+        {
+            var button = new Button { Content = Loc.T(label), Style = Res("PillButton"),
+                HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 4) };
+            button.Click += (_, _) => ShowPage(page);
+            Page.Children.Add(button);
+        }
+        Note(Loc.T("Hiding a connector only hides its readings; its configured rules still run."));
         Header(Loc.T("Floating widget"), null);
         WidgetRows(options.Look, first: false);
         Header(Loc.T("Read-only PSU monitoring — accept the risk"), null);
@@ -118,7 +130,7 @@ public partial class SettingsWindow
         var stop = new Button { Content = Loc.T("Disable PSU monitoring"), Style = Res("PillButton"), HorizontalAlignment = HorizontalAlignment.Left };
         stop.Click += (_, _) => { options.Disable(); Changed(); ShowPage("Window"); };
         Page.Children.Add(stop);
-        Note(Loc.T("PSU temperature is not GPU connector temperature. Rail voltage is shared, not measured separately at each pin. These readings do not feed WireView fault, logging or auto-shutdown rules."));
+        Note(Loc.T("PSU temperature is not GPU connector temperature. Rail voltage is shared, not measured separately at each pin. PSU thresholds are separate from WireView rules; PSU readings are not included in CSV logging."));
         Note(Loc.T("Only telemetry queries are sent. AmpTray does not initialise or configure the PSU. If it is not ready, monitoring stops; no additional commands are tried."));
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0) };
         status.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
@@ -134,5 +146,37 @@ public partial class SettingsWindow
         timer.Tick += (_, _) => Update();
         timer.Start();
         _leave.Add(timer.Stop);
+    }
+
+    private void BuildPsuRules(bool shutdown)
+    {
+        if (!HasMsiPsu || !_s.MsiPsu.CanMonitor) return;
+        Header(Loc.T(shutdown ? "PSU shutdown thresholds" : "PSU alarm thresholds"),
+            Loc.T(shutdown
+                ? "Uses the Armed switch and countdown above. The updated Windows service keeps these rules running after Quit; without it, keep the app open."
+                : "Uses the sound, flash, notification and Acknowledge controls above. Alarms run while the app is open."));
+        Note(Loc.T("Current delta is highest minus lowest of all six pins, separately for each connector. Limits are your choices, not manufacturer safety ratings."));
+        var rules = shutdown ? _s.MsiPsu.ShutdownRules : _s.MsiPsu.Alerts;
+        var list = new StackPanel();
+        Page.Children.Add(list);
+        var add = new Button { Content = Loc.T(shutdown ? "Add PSU shutdown rule" : "Add PSU alarm"),
+            Style = Res("PillButton"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 10, 0, 0) };
+        void Refresh() => add.IsEnabled = rules.Count < AlertRule.MaxRules;
+        Border Card(AlertRule rule) => AlertCard(rule, list, Refresh, rules, AlertReading.PsuReadings,
+            shutdown ? ShutdownMonitor.MinGrace.TotalSeconds : 0);
+        foreach (var rule in rules) list.Children.Add(Card(rule));
+        add.Click += (_, _) =>
+        {
+            if (rules.Count >= AlertRule.MaxRules) return;
+            var rule = new AlertRule { Reading = AlertReading.PsuDelta1, Value = 2, Seconds = shutdown ? 60 : 10 };
+            rules.Add(rule);
+            list.Children.Add(Card(rule));
+            Refresh();
+            Changed();
+        };
+        Page.Children.Add(add);
+        Refresh();
+        Note(Loc.T("Hiding a connector only hides its readings; its configured rules still run."));
+        Note(Loc.T("Missing or stale PSU readings stop rule timing. Check monitoring status; unavailable telemetry is not protection."));
     }
 }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace AmpTray.Psu;
 
@@ -12,6 +13,8 @@ public sealed class MsiPsuSnapshot
     public DateTime Timestamp { get; }
     public IReadOnlyList<double> Connector1Amps { get; }
     public IReadOnlyList<double> Connector2Amps { get; }
+    public double Connector1DeltaA => Connector1Amps.Max() - Connector1Amps.Min();
+    public double Connector2DeltaA => Connector2Amps.Max() - Connector2Amps.Min();
     public double Current12A { get; }
     public double Current5A { get; }
     public double Current3V3A { get; }
@@ -22,6 +25,10 @@ public sealed class MsiPsuSnapshot
     public double Voltage12V { get; }
     public double Voltage5V { get; }
     public double Voltage3V3 { get; }
+
+    internal double[] Values() => new[] { Current12A, Current5A, Current3V3A }
+        .Concat(Connector1Amps).Concat(Connector2Amps)
+        .Concat(new[] { OutputPowerW, EfficiencyPercent, TemperatureC, FanRpm, Voltage12V, Voltage5V, Voltage3V3 }).ToArray();
 
     internal MsiPsuSnapshot(DateTime timestamp, ReadOnlySpan<double> values)
     {

@@ -6,13 +6,14 @@ using System.Threading;
 using AmpTray.Device;
 using AmpTray.Gpu;
 using AmpTray.Platform;
+using AmpTray.Psu;
 
 namespace AmpTray.Service;
 
 /// <summary>
 /// Headless version of what the widget does for protection: poll the device and the GPU, log to CSV
 /// and evaluate the auto-shutdown rules. Runs inside the background service, so it works from boot with
-/// nobody signed in. It never touches the device beyond the same two read-only requests.
+/// nobody signed in. WireView requests remain read-only; opted-in Windows PSU access uses its fixed telemetry query.
 /// </summary>
 public sealed class BackgroundMonitor : IDisposable
 {
@@ -22,6 +23,10 @@ public sealed class BackgroundMonitor : IDisposable
     private readonly IFpsSource _fps = PlatformServices.Current.CreateFpsSource();
     private readonly Timer _reload;
     private readonly List<CardWatch> _extras = new();
+    private readonly MsiPsuMonitor? _psu;
+    private readonly MsiPsuProtection _psuRules = new();
+    private MsiPsuSettings _psuSettings = new();
+    private PendingRule? _issuedPsu;
 
     private volatile ServiceSettings _cfg;
     /// <summary>Whether another card claims a meter; rebuilt wherever <see cref="_cfg"/> is set, read by the main poller.</summary>
@@ -39,11 +44,17 @@ public sealed class BackgroundMonitor : IDisposable
     private string _pendingSummary = "";
     private DateTime _cancelStamp;
 
-    public BackgroundMonitor()
+    public BackgroundMonitor(IMsiPsuAccess? psuAccess = null)
     {
         _reload = new Timer(_ => ReloadIfChanged(), null, Timeout.Infinite, Timeout.Infinite);
         _cfg = ServiceSettings.Load();
         _claims = CardSettings.ClaimedBy(_cfg.ExtraCards);
+        var access = psuAccess ?? PlatformServices.Current.CreateMsiPsuAccess();
+        if (access != null)
+        {
+            _psu = new MsiPsuMonitor(access);
+            _psu.Changed += OnPsu;
+        }
     }
 
     public void Start()
@@ -65,7 +76,8 @@ public sealed class BackgroundMonitor : IDisposable
         lock (_gate) StartExtras();
         _fps.SetInterval(_cfg.PollMs);
         _fps.Start();
-        _reload.Change(5000, 5000);
+        lock (_gate) ConfigurePsu();
+        _reload.Change(1000, 1000);
     }
 
     /// <summary>Resume from sleep or hibernation: reconnect the device and GPU, forget rule timers.</summary>
@@ -74,12 +86,35 @@ public sealed class BackgroundMonitor : IDisposable
         lock (_gate)
         {
             _rules.Reset();
+            _psuRules.Reset();
+            if (_issuedPsu != null)
+            {
+                PcShutdown.Abort();
+                _issuedPsu = null;
+                _issued = false;
+            }
             foreach (var w in _extras) w.Reconnect();
             _pendingSummary = "";
         }
         _device?.Reconnect();
         _gpu?.Reconnect();
         ServiceSettings.Log("Resumed from sleep: reconnecting");
+    }
+
+    private void ConfigurePsu()
+    {
+        _psuRules.MaxGap = TimeSpan.FromSeconds(Math.Max(10, _cfg.PollMs * 4 / 1000.0));
+        _psuSettings = _cfg.MsiPsu.ToSettings();
+        _psu?.Configure(_psuSettings, _cfg.PollMs);
+    }
+
+    private void OnPsu()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            Evaluate(false, false);
+        }
     }
 
     private void OnSample(SensorSnapshot s)
@@ -132,12 +167,14 @@ public sealed class BackgroundMonitor : IDisposable
         _cancelStamp = stamp;
 
         var suppressed = _rules.SuppressActive().Select(r => r.ToString()).ToList();
+        _psuRules.Suppress();
         foreach (var w in _extras) suppressed.AddRange(w.Rules.SuppressActive().Select(r => $"{r} ({w.Label})"));
         bool wasIssued = _issued;
         if (_issued)
         {
             PcShutdown.Abort();
             _issued = false;
+            _issuedPsu = null;
             _retryNotBefore = DateTime.MinValue;
         }
         _pendingSummary = "";
@@ -227,6 +264,18 @@ public sealed class BackgroundMonitor : IDisposable
             pending.AddRange(r.Pending);
             triggered ??= r.Triggered;
         }
+        var psu = _psuRules.EvaluateShutdown(_psu?.State.Sample, now, _psuSettings, _cfg.Shutdown.Enabled);
+        pending.AddRange(psu.Pending);
+        triggered ??= psu.Triggered;
+        if (_psu != null) MsiPsuServiceFeed.Publish(_psu.State, _cfg);
+        // PSU loss, disarm, edits and disable invalidate an already scheduled PSU countdown too.
+        if (_issuedPsu is { } issued && psu.Pending.All(p => p.Card != issued.Card))
+        {
+            PcShutdown.Abort();
+            _issued = false;
+            _issuedPsu = null;
+            ServiceSettings.Log("PSU shutdown countdown aborted: condition or monitoring changed");
+        }
         var result = new ShutdownEvaluation(pending, triggered);
 
         // Log a rule starting or stopping to count, but not every tick.
@@ -239,14 +288,16 @@ public sealed class BackgroundMonitor : IDisposable
 
         if (result.Triggered is PendingRule p && !_issued && now >= _retryNotBefore)
         {
-            string reason = $"{ShutdownMonitor.Describe(p.Rule, _cfg.Shutdown)}: {p.Condition}";
+            string reason = p.Rule == ShutdownRule.Psu ? p.Condition : $"{ShutdownMonitor.Describe(p.Rule, _cfg.Shutdown)}: {p.Condition}";
             _issued = true;
+            _issuedPsu = p.Rule == ShutdownRule.Psu ? p : null;
             ServiceSettings.Log("Shutting down (service): " + reason);
             PcShutdown.Execute(reason, _cfg.LogFolder, _cfg.Shutdown.CountdownSeconds, message =>
             {
                 lock (_gate)
                 {
                     _issued = false;
+                    _issuedPsu = null;
                     _retryNotBefore = DateTime.Now.AddSeconds(60);
                 }
                 ServiceSettings.Log("Shutdown failed: " + message + " (retry in 60 s)");
@@ -266,7 +317,7 @@ public sealed class BackgroundMonitor : IDisposable
     private void ReloadIfChanged()
     {
         // Every ~10 minutes (and once shortly after start) return idle pages to the OS.
-        if (_reloadTicks++ % 120 == 2) PlatformServices.Current.TrimMemory();
+        if (_reloadTicks++ % 600 == 10) PlatformServices.Current.TrimMemory();
 
         // A cancel must work even while no samples arrive (device unplugged, GPU gone).
         lock (_gate)
@@ -276,7 +327,11 @@ public sealed class BackgroundMonitor : IDisposable
         }
 
         var stamp = Stamp();
-        if (stamp == _cfgStamp) return;
+        if (stamp == _cfgStamp)
+        {
+            lock (_gate) { if (!_disposed && _psu != null) Evaluate(false, false); }
+            return;
+        }
         List<CardWatch> gone = new();
         lock (_gate)
         {
@@ -284,6 +339,7 @@ public sealed class BackgroundMonitor : IDisposable
             _cfgStamp = stamp;
             var old = _cfg;
             _cfg = ServiceSettings.Load();
+            ConfigurePsu();
             _claims = CardSettings.ClaimedBy(_cfg.ExtraCards);
             if (_device != null) { _device.IntervalMs = _cfg.PollMs; _device.WantedSerial = _cfg.WireViewSerial; }
             if (_gpu != null) { _gpu.IntervalMs = _cfg.PollMs; _gpu.DeviceIndex = _cfg.GpuIndex; _gpu.DeviceId = _cfg.GpuId; }
@@ -293,6 +349,7 @@ public sealed class BackgroundMonitor : IDisposable
             else foreach (var w in _extras) w.SetPollMs(_cfg.PollMs);
             if (!_cfg.LogEnabled) { _logger.Close(); foreach (var w in _extras) w.Logger.Close(); }
             ServiceSettings.Log($"Settings reloaded (poll {_cfg.PollMs} ms, armed={_cfg.Shutdown.Enabled}, logging={_cfg.LogEnabled})");
+            if (_psu != null) Evaluate(false, false);
         }
         DisposeAll(gone);
     }
@@ -304,9 +361,17 @@ public sealed class BackgroundMonitor : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
+            if (_issuedPsu != null) PcShutdown.Abort();
             gone = StopExtras();
         }
         _reload.Dispose();
+        if (_psu != null)
+        {
+            _psu.Changed -= OnPsu;
+            _psu.Dispose();
+            try { _psu.Completion.Wait(TimeSpan.FromSeconds(2)); } catch { }
+            MsiPsuServiceFeed.Clear();
+        }
         _fps.Dispose();
         _device?.Dispose();
         _gpu?.Dispose();
