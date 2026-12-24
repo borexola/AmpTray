@@ -69,7 +69,7 @@ jobs:
 
       - name: Test automatic Vulkan FPS collection
         run: |
-          sudo apt-get install -y -q --no-install-recommends libvulkan-dev vulkan-tools mesa-vulkan-drivers gcc-aarch64-linux-gnu
+          sudo apt-get install -y -q --no-install-recommends libvulkan-dev vulkan-tools mesa-vulkan-drivers gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           sh build/linux/build-fps-layer.sh artifacts/libamptray_fps.so
           xvfb-run -a python3 tests/AmpTray.FpsLayer.Tests/smoke.py artifacts/libamptray_fps.so
 
