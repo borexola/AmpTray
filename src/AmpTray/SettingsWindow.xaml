@@ -25,27 +25,7 @@
 
     <Window.Resources>
         <!-- Slim themed scrollbar (thumb only) -->
-        <Style TargetType="ScrollBar">
-            <Setter Property="Width" Value="6" />
-            <Setter Property="MinWidth" Value="6" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ScrollBar">
-                        <Track x:Name="PART_Track" IsDirectionReversed="True">
-                            <Track.Thumb>
-                                <Thumb>
-                                    <Thumb.Template>
-                                        <ControlTemplate TargetType="Thumb">
-                                            <Border CornerRadius="3" Background="{DynamicResource TrackBrush}" />
-                                        </ControlTemplate>
-                                    </Thumb.Template>
-                                </Thumb>
-                            </Track.Thumb>
-                        </Track>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
+        <Style TargetType="ScrollBar" BasedOn="{StaticResource SlimScrollBar}" />
 
         <!-- Toggle switch -->
         <Style x:Key="Switch" TargetType="CheckBox">

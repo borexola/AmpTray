@@ -81,10 +81,11 @@ public class WidgetLookTests
     }
 
     [Fact]
-    public void With_one_card_the_saved_settings_have_no_look()
+    public void Main_card_keeps_its_flat_look_settings()
     {
         string json = JsonSerializer.Serialize(Settings.Normalize(new Settings()));
-        Assert.DoesNotContain("Look", json);
+        using var document = JsonDocument.Parse(json);
+        Assert.False(document.RootElement.TryGetProperty("Look", out _));
         Assert.Contains("\"ExtraCards\":[]", json);
     }
 

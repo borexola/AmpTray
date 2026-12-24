@@ -1,6 +1,6 @@
 # AmpTray for WireView Pro II
 
-An unofficial desktop widget and tray icon for the Thermal Grizzly WireView Pro II 12V-2x6 power meter, with NVIDIA GPU stats alongside. It is read-only unless you explicitly allow it to clear the device's faults. For Windows and Linux. Not affiliated with Thermal Grizzly or NVIDIA.
+An unofficial desktop widget and tray icon for the Thermal Grizzly WireView Pro II 12V-2x6 power meter, with NVIDIA GPU stats alongside. Windows beta/development builds also support experimental, opt-in MSI MPG Ai1300TS PCIE5 PSU telemetry. WireView access is read-only unless you explicitly allow fault clearing; PSU access is telemetry-only. For Windows and Linux; MSI PSU monitoring is Windows-only. Not affiliated with Thermal Grizzly, NVIDIA or MSI.
 
 <p align="center">  
   <img src="docs/widget-expanded.png" alt="Expanded view" />&nbsp;&nbsp;&nbsp;
@@ -17,19 +17,31 @@ An unofficial desktop widget and tray icon for the Thermal Grizzly WireView Pro 
 
 Also: CSV logging, a full-screen alarm on faults, alerts on your own limits, auto-shutdown on your own thresholds, seven themes, English, French, Danish and Polish, and an update banner when a new release is out.
 
-## The device is never written to
+## WireView device access
 
 The widget identifies the device (raise RTS, read its welcome string) and reads the sensor block (`0x04`). The one thing it can change on the device is the fault list, and only after you have allowed it in Settings (it is off by default): pressing **Clear** reads the device's settings (`0x05`, read only), sends the clear-faults request (`0x0E`) and then a redraw of the device's current screen (`0x0C 0xEF`), so the fault leaves its display too; nothing sends these on its own. There is no code path for writing config, calibration, flash, bootloader or any other screen command. The port is opened per read under a shared lock (the `Global\Access_USB_Sensors` mutex on Windows, so the official app and the widget can run together; `/run/amptray/device.lock` on Linux, shared by the widget and the service). GPU data comes from the driver's own NVML; only read calls are declared.
 
-## Experimental MSI PSU monitoring (Windows, development builds)
+## Experimental MSI PSU monitoring (Windows beta/development builds)
 
-MSI MPG Ai1300TS PCIE5 monitoring is **off by default**. Its option appears in Settings → Window only when a compatible USB interface is detected on that PC. Detection uses Windows device metadata, without opening or polling the PSU; reopening Settings or revisiting a page refreshes detection. **Enable read-only PSU monitoring** shows a risk notice; declining it leaves monitoring off. Only accepting it makes the separate PSU panel and PSU settings available. The choice is remembered; disabling monitoring cancels reads and removes the panel and settings. A remembered choice alone does not open a device or show a PSU panel when that device is absent.
+Supported model: **MSI MPG Ai1300TS PCIE5**, connected by USB. Other MSI PSU models are not supported by this reader. Monitoring is **off by default**:
+
+1. Open **Settings → Window**. The PSU option appears only when a compatible USB interface is detected on that PC.
+2. Select **Enable read-only PSU monitoring** and read the risk notice. Only accepting it enables telemetry and exposes the PSU card and its settings.
+3. Open **Settings → PSU** to choose the readings and card visibility.
+
+Detection uses Windows device metadata, without opening or polling the PSU; reopening Settings or revisiting a page refreshes detection. The accepted choice is remembered. Disabling monitoring cancels reads and removes the PSU card and settings. A remembered choice alone does not open a device or show a PSU card when that device is absent.
+
+The current source uses the same card styling as the WireView/GPU widget. Show both cards, or hide either using **Show PSU card** and **Show WireView / GPU card**. GPU readings remain available on the PSU card when the main card is hidden. The PSU card has its own placement, compact/expanded layout, appearance settings and floating/window/full-screen views. Hiding the last other card restores the main card; the global tray/hotkey show/hide still controls the selected cards together. These shared-card UI changes are newer than the initial PSU-support beta.
+
+Using only one connector? Turn off **Connector 1 currents** or **Connector 2 currents** on the PSU page to hide the unused section. Zero-current sections are not hidden automatically. The current bars use a fixed 0–10 A display scale, not a safety limit.
 
 The reader sends only the fixed sensor query (`51 E0`, with Windows HID report-ID zero and padding). It cannot change fan controls, protection settings, firmware or configuration, or clear PSU faults. No undocumented initialization handshake is sent: firmware that requires one may not answer. A failed/busy/unsupported exchange stops monitoring rather than trying other commands.
 
-The panel shows two groups of six PSU-side currents and whole-PSU output, efficiency, internal temperature, fan speed and shared rail voltages. These are not GPU-end connector temperatures or individual pin-voltage readings. PSU telemetry is not connected to WireView alerts, CSV logging, overlays or automatic shutdown, and the background service does not read the PSU.
+The card shows two groups of six PSU-side currents and whole-PSU output, efficiency, internal temperature, fan speed and shared rail voltages. These are not GPU-end connector temperatures or individual pin-voltage readings. PSU telemetry does not drive WireView alerts, CSV logging, overlays or automatic shutdown, and the background service does not read the PSU. Existing WireView/GPU alert and shutdown banners can also appear on the PSU card; they are not triggered by PSU readings.
 
-This is unofficial, experimental software, not tested or endorsed by MSI. Read-only does not mean risk-free. Use it at your own risk; the author accepts no responsibility for damage, loss or other consequences. Exact-device operation still requires hardware validation.
+An [issue #14 tester](https://github.com/borexola/AmpTray/issues/14#issuecomment-8041001189) reports successful detection and readings matching HWiNFO64 on Windows 11. That is one reported setup, not independent validation across firmware versions; cold-start readiness and long-running stability remain unverified.
+
+This is unofficial, experimental software, not tested or endorsed by MSI. Read-only does not mean risk-free. Use it at your own risk; the author accepts no responsibility for damage, loss or other consequences.
 
 ## Install
 
@@ -43,7 +55,7 @@ All are self-contained (no .NET install needed); the Windows builds need Windows
 
 ## Use
 
-- Drag to move. Double-click to switch between compact and expanded; the widget always starts compact. Compact shows only the panels you pick in Settings, expanded shows everything. Hover for the expand and settings buttons.
+- Drag to move. Double-click to switch between compact and expanded; the main floating widget always starts compact. Its compact view shows only the panels you pick in Settings, while expanded shows everything. The PSU card remembers its expansion and keeps its panel choices in either layout. Hover for the expand and settings buttons.
 - Opacity goes down to 5 %. Only the panel background fades: text, bars and gauges stay solid and get an outline once the background is thin, so the readings stay legible over anything behind the widget. By default the widget turns solid while the mouse is over it. The same setting applies to full screen: below 100 % the wallpaper, and anything else behind the panel, shows through. A window with a title bar is always solid.
 - Text size (Settings → Window) goes from 70 % to 150 %. For the floating widget it makes the whole widget larger or smaller, text, bars and graph together, and the widget keeps the edge it sits against. A window and full screen have their own setting, because there the panels are already scaled to fill the space, and 100 % is the largest at which they fit as designed. Below 100 % everything is drawn that much smaller, and the room goes to the bars, the graph and the gaps. Above 100 % the columns get narrower, so the text takes room from the bars and the gaps: that helps where the width is the limit, about a tenth on a 2560 × 720 strip with every panel shown, and little or nothing where the height of the screen is the limit. Settings says so when the text is as large as it gets. For much larger text there, show fewer panels: *Use these choices in the expanded view too* (Settings → Panels) lets the expanded view in a window or full screen leave out the panels you switched off, and what is left grows to fill the screen. In the floating widget, expanded keeps showing everything.
 - For OLED screens, where anything that stays lit in one place burns in: the widget moves by one pixel a minute around its position, within 8 × 8 pixels, so static text and bars wear the panel evenly (Pixel shift, on by default; the saved position is not affected). The OLED theme has a true black background and a foreground at about half the light of the default one. Dim when idle (off by default, dark themes) fades the readings after 3 minutes with everything OK and the mouse elsewhere; hovering, a warning, a fault or a pending shutdown brings them straight back.
@@ -128,7 +140,7 @@ The widget works without the service too (it polls the device itself); the servi
 
 ### Not on Linux
 
-The FPS counter (it needs Windows' graphics trace), the in-game overlay (it needs RivaTuner Statistics Server), click-through, the full-screen red frame on every monitor (the widget itself still flashes), and the Windows service installer. Lowering the opacity fades the panel background without the text outline the Windows widget draws, and a see-through full screen needs a compositing desktop (GNOME, KDE and most others are).
+MSI PSU monitoring, the FPS counter (it needs Windows' graphics trace), the in-game overlay (it needs RivaTuner Statistics Server), click-through, the full-screen red frame on every monitor (the widget itself still flashes), and the Windows service installer. Lowering the opacity fades the panel background without the text outline the Windows widget draws, and a see-through full screen needs a compositing desktop (GNOME, KDE and most others are).
 
 ## Build
 

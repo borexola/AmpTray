@@ -430,8 +430,8 @@ public partial class SettingsWindow : Window
     {
         CommitPending();
         LeavePage();
-        ReadCards(meters: true);
         ReadMsiPsus();
+        ReadCards(meters: true);
         _current = name = ResolvePage(name);
         SyncNav();
         Page.Children.Clear();
@@ -456,8 +456,8 @@ public partial class SettingsWindow : Window
         // Cards may have come or gone (another GPU found, a card added or removed): the pages follow.
         bool mode = _cardsMode;
         bool hadMsiPsu = HasMsiPsu;
-        ReadCards(meters: false);
         ReadMsiPsus();
+        ReadCards(meters: false);
         if (mode != _cardsMode || hadMsiPsu != HasMsiPsu || ResolvePage(_current) != _current)
         {
             ShowPage(_current);
@@ -528,7 +528,7 @@ public partial class SettingsWindow : Window
         if (meters) _meters = Device.WireViewReader.Present().Where(m => m.Serial.Length > 0).ToList();
         // Not by the meters alone: they are listed by a USB ID other boards share, and Windows can remember one that is
         // gone. Two WireViews on one GPU get "Add card" on the Panels page instead (AddCardOffer).
-        _cardsMode = _gpus.Count >= 2 || _s.ExtraCards.Count > 0;
+        _cardsMode = _gpus.Count >= 2 || _s.ExtraCards.Count > 0 || (HasMsiPsu && _s.MsiPsu.CanMonitor);
     }
 
     private List<string> NavKeys()
@@ -538,10 +538,10 @@ public partial class SettingsWindow : Window
         {
             keys = new List<string> { CardPrefix };
             keys.AddRange(_s.ExtraCards.Select(c => CardPrefix + c.Id));
+            if (HasMsiPsu && _s.MsiPsu.CanMonitor) keys.Add("PSU");
             keys.Add(AddCardKey);
             keys.AddRange(PageKeys.Skip(1));
         }
-        if (HasMsiPsu && _s.MsiPsu.CanMonitor) keys.Insert(keys.IndexOf("Window") + 1, "PSU");
         return keys;
     }
 
@@ -1315,7 +1315,7 @@ public partial class SettingsWindow : Window
         Action gpuUpdate = GpuRow(body, null, rebuild, gpus);
         Action meterUpdate = MeterRows(body, null, rebuild, gpus, meters);
         Action showUpdate = () => { };
-        if (_s.ExtraCards.Count > 0)
+        if (_s.ExtraCards.Count > 0 || (HasMsiPsu && _s.MsiPsu.CanMonitor))
         {
             CardDivider(body);
             // Card 1's widget alone: the other cards' widgets stay. A view chosen under "Show as" switches it back on.
@@ -1327,7 +1327,7 @@ public partial class SettingsWindow : Window
             body.Children.Add(show);
             showUpdate = () =>
             {
-                bool only = !_s.ExtraCards.Any(c => c.Shows);
+                bool only = !_s.ExtraCards.Any(c => c.Shows) && !_s.PsuWidgetAvailable;
                 bool on = _s.MainWidgetShows;
                 if (show.IsChecked != on) show.IsChecked = on;
                 if (show.IsEnabled == only) show.IsEnabled = !only;

@@ -64,7 +64,10 @@ public sealed class Settings : IWidgetLook
     public bool MainWidgetShown { get; set; } = true;
     /// <summary>Whether card 1's widget may be on screen: always while no other card shows a widget, so that at least one widget is on.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool MainWidgetShows => MainWidgetShown || ExtraCards == null || !ExtraCards.Any(c => c.Shows);
+    public bool MainWidgetShows => MainWidgetShown || !(ExtraCards?.Any(c => c.Shows) == true || PsuWidgetAvailable);
+    /// <summary>UI-only: a consented, detected PSU card is enabled for display. Never trusted from a settings file.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool PsuWidgetAvailable { get; set; }
     /// <summary>Whether card 1's widget is to be on screen now: AmpTray is shown, and so is card 1's widget.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool MainWidgetOnScreen => Visible && MainWidgetShows;
@@ -205,7 +208,9 @@ public sealed class Settings : IWidgetLook
         s.ExtraCards = CardSettings.Normalize(s.ExtraCards, s.WireViewSerial);
         // At least one widget is always on: with no other card showing one, card 1's is back on, for good (left off, it
         // would hide itself again when another card's widget is switched on later).
-        if (!s.ExtraCards.Any(c => c.Shows)) s.MainWidgetShown = true;
+        // Preserve a PSU-only preference across restart. The UI must confirm device presence before it
+        // may conceal card 1; MainWidgetShows still falls back to it until that confirmation.
+        if (!s.ExtraCards.Any(c => c.Shows) && !(s.MsiPsu.CanMonitor && s.MsiPsu.ShowPanel)) s.MainWidgetShown = true;
         s.FillCardLooks(); // after the clamps above: a card saved before looks existed takes card 1's, as it was drawn until now
         s.LogIntervalSeconds = Math.Max(0, s.LogIntervalSeconds);
         s.View = Ui.ViewModes.Normalize(s.View);

@@ -278,6 +278,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     {
         _window?.ApplyLanguage();
         foreach (var win in _cardWidgets.Values) win.ApplyLanguage();
+        _msiPsuWindow?.ApplyLanguage();
         ApplyMenuTexts();
         UpdateRecording();
         _iconKey = "";
@@ -286,6 +287,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         {
             _window?.ShowAlert(_alertMessage, _settings.FlashWidget);
             foreach (var win in _cardWidgets.Values) win.ShowAlert(_alertMessage, _settings.FlashWidget);
+            _msiPsuWindow?.ShowAlert("WireView / GPU: " + _alertMessage, _settings.FlashWidget);
         }
         RefreshMenu(); // the "Show {card}" items
     }
@@ -323,6 +325,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         _pending = Array.Empty<PendingRule>();
         _window?.ShowShutdownPending(null, 0);
         foreach (var win in _cardWidgets.Values) win.ShowShutdownPending(null, 0);
+        _msiPsuWindow?.ShowShutdownPending(null, 0);
         _countdown?.Abort();
         _countdown = null;
         if (hadSomething)
@@ -350,7 +353,7 @@ public partial class App : System.Windows.Application, ISettingsHost
 
     private void UpdateFps()
     {
-        if (_window == null || !_window.Shown || !_settings.ShowFps) return;
+        if (_window == null || (!_window.Shown && _msiPsuWindow?.Shown != true) || !_settings.ShowFps) return;
 
         // Keep the previous snapshot for a moment if this read failed (file being replaced by the service).
         var snap = FpsSnapshot.TryRead();
@@ -383,6 +386,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         if (pick != null) { _lastFpsPid = pick.Pid; _lastFpsPickAt = DateTime.UtcNow; }
         _window.ShowFps(pick?.Fps, pick?.Name, snap != null || ServiceManager.IsRunningCached());
         foreach (var win in _cardWidgets.Values) win.ShowFps(pick?.Fps, pick?.Name, snap != null || ServiceManager.IsRunningCached());
+        _msiPsuWindow?.ShowFps(pick?.Fps, pick?.Name, snap != null || ServiceManager.IsRunningCached());
         FpsDebug(snap, pick);
     }
 
@@ -547,7 +551,8 @@ public partial class App : System.Windows.Application, ISettingsHost
         // Card 1's "Show widget" switched, or the last other card gone: its widget follows, the others stay as they are.
         // At least one widget is always on: no other card shows one (the last was switched off or removed), so card 1's
         // switch goes back on for good, here, before any widget is shown or hidden.
-        if (!s.ExtraCards.Any(c => c.Shows)) s.MainWidgetShown = true;
+        ApplyMsiPsu(); // presence must be confirmed before a PSU-only choice can hide card 1
+        if (!s.ExtraCards.Any(c => c.Shows) && !s.PsuWidgetAvailable) s.MainWidgetShown = true;
         bool mainShows = s.MainWidgetShows;
         if (_mainShows is { } before && before != mainShows)
         {
@@ -614,12 +619,12 @@ public partial class App : System.Windows.Application, ISettingsHost
             _pending = Array.Empty<PendingRule>();
             _window.ShowShutdownPending(null, 0);
             foreach (var win in _cardWidgets.Values) win.ShowShutdownPending(null, 0);
+            _msiPsuWindow?.ShowShutdownPending(null, 0);
             _countdown?.Abort();
             _countdown = null;
         }
 
         ApplyOverlay();
-        ApplyMsiPsu();
         RefreshMenu();
         _iconKey = "";
         UpdateTray(force: true);
@@ -641,10 +646,18 @@ public partial class App : System.Windows.Application, ISettingsHost
     }
 
     /// <summary>Live preview while the opacity slider is being dragged; the value is saved by ApplySettings afterwards.</summary>
-    public void PreviewOpacity() => ApplyOpacity();
+    public void PreviewOpacity()
+    {
+        ApplyOpacity();
+        if (_msiPsuWindow != null) _msiPsuWindow.SetOpacity(_settings.MsiPsu.Look.Opacity, _settings.MsiPsu.Look.OpaqueOnHover);
+    }
 
     /// <summary>Live preview while a text size slider is being dragged.</summary>
-    public void PreviewTextSize() => ApplyTextSize();
+    public void PreviewTextSize()
+    {
+        ApplyTextSize();
+        _msiPsuWindow?.SetTextScale(_settings.MsiPsu.Look.TextScale, 1);
+    }
 
     public (double Gain, bool FewerPanelsHelp)? WindowTextSize => _window?.WindowTextSize;
 
@@ -728,7 +741,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     /// Keeps a dialog in front of the window or full-screen panel, which may be always on top and
     /// cover the whole screen: the dialog belongs to it, and is always on top whenever it is. (Being
     /// given an owner does not by itself lift a window that is already open above an always-on-top one.)
-    /// Over the floating widget it is an ordinary window again.
+    /// Floating cards also require the topmost band while any of them is always on top.
     /// <paramref name="activate"/>: also make it the window in front, as when the user opened it or changed the view;
     /// not when it only follows a hold over a game that began or ended.
     /// </summary>
@@ -737,12 +750,19 @@ public partial class App : System.Windows.Application, ISettingsHost
         // The panel is held back over a fullscreen game: the dialog was let go of (TopmostKeeper) and stays as it is,
         // on top or not; it belongs to the panel again when the hold ends (OnHoldChanged).
         if (_window?.DialogOwnerHeld == true) return;
-        var owner = _window?.DialogOwner;
-        bool top = owner is { Topmost: true };
-        if (ReferenceEquals(dialog.Owner, owner) && dialog.Topmost == top) return;
-        dialog.Owner = owner;
-        dialog.Topmost = top;
-        if (activate && owner != null && dialog.IsVisible) dialog.Activate();
+        var owner = _window?.DialogOwner ?? _msiPsuWindow?.DialogOwner;
+        bool top = owner is { Topmost: true } || Windows.OfType<Window>()
+            .Any(w => w is WidgetWindow or PanelWindow && w.IsVisible && w.WindowState != WindowState.Minimized
+                && w.Topmost && !TopmostKeeper.IsHeld(w));
+        if (!ReferenceEquals(dialog.Owner, owner)) dialog.Owner = owner;
+        if (dialog.Topmost != top) dialog.Topmost = top;
+        if (activate && (owner != null || top) && dialog.IsVisible)
+        {
+            // Another card can just have been shown above this one without changing its owner or band.
+            Native.SetWindowPos(new System.Windows.Interop.WindowInteropHelper(dialog).Handle,
+                top ? Native.HWND_TOPMOST : IntPtr.Zero, 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
+            dialog.Activate();
+        }
     }
 
     // ===== Device events (UI thread) =====
@@ -833,6 +853,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             _gpuHistory.Add(g.Timestamp, g.PowerW);
         }
         _window?.ShowGpu(g, _gpuStats);
+        _msiPsuWindow?.ShowGpu(g, _gpuStats);
         RecheckMainMeter(now: false);
         EvaluateShutdown(deviceFresh: false, gpuFresh: g != null);
         UpdateAlerts(deviceFresh: false, gpuFresh: g != null);
@@ -1404,6 +1425,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         var next = _pending.OrderBy(p => p.Remaining).FirstOrDefault();
         _window?.ShowShutdownPending(next, Math.Max(0, _pending.Count - 1));
         foreach (var win in _cardWidgets.Values) win.ShowShutdownPending(next, Math.Max(0, _pending.Count - 1));
+        _msiPsuWindow?.ShowShutdownPending(next, Math.Max(0, _pending.Count - 1));
 
         // Tell the user once when a rule starts counting down (matters when the widget is hidden).
         foreach (var p in _pending)
@@ -1526,6 +1548,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         _deferredToService = false;
         _window?.ShowShutdownPending(null, 0);
         foreach (var win in _cardWidgets.Values) win.ShowShutdownPending(null, 0);
+        _msiPsuWindow?.ShowShutdownPending(null, 0);
         _countdown?.Close(); // raises Cancelled, which suppresses the triggering rule too
         if (hadSomething || ServiceManager.IsInstalled()) StandDownService();
         RefreshMenu();
@@ -1658,6 +1681,7 @@ public partial class App : System.Windows.Application, ISettingsHost
                 _alertMessage = message;
                 _window?.ShowAlert(message, _settings.FlashWidget);
                 foreach (var win in _cardWidgets.Values) win.ShowAlert(message, _settings.FlashWidget);
+                _msiPsuWindow?.ShowAlert("WireView / GPU: " + message, _settings.FlashWidget);
                 _alert.SetMessage(AlertTitle, message);
             }
         }
@@ -1683,6 +1707,8 @@ public partial class App : System.Windows.Application, ISettingsHost
         TopmostKeeper.AlertInFront = _settings.BringToFront; // before anything is shown: a held widget comes back for the alert
         _window?.HideAlert();
         _window?.ShowAlert(message, _settings.FlashWidget);
+        _msiPsuWindow?.HideAlert();
+        _msiPsuWindow?.ShowAlert("WireView / GPU: " + message, _settings.FlashWidget);
         foreach (var win in _cardWidgets.Values)
         {
             win.HideAlert();
@@ -1708,6 +1734,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         _testTimer?.Stop();
         _window?.HideAlert();
         foreach (var win in _cardWidgets.Values) win.HideAlert();
+        _msiPsuWindow?.HideAlert();
         _alert.Stop();
         RefreshMenu();
     }
@@ -2180,7 +2207,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         // What acts on one widget's look only (layout, panels, on top) is offered where there is one widget to mean: opened
         // from a widget always (and it means that widget's card), from the tray while there is one card (with other cards,
         // each card's page in Settings has them too).
-        bool perWidget = s.ExtraCards.Count == 0 || _menuFromWidget;
+        bool perWidget = (s.ExtraCards.Count == 0 && _msiPsuWindow == null) || _menuFromWidget;
         IWidgetLook look = _menuCard == null ? s : LookOf(_menuCard);
         _expandedItem!.Visible = perWidget;
         _panelsMenu!.Visible = perWidget;
@@ -2200,6 +2227,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         _updateItem!.Visible = _update != null;
         if (_update != null) _updateItem.Text = Loc.F("Update available: {0}", _update.Tag);
         RefreshCardItems();
+        RefreshPsuItems();
     }
 
     private DateTime _trayStamp = DateTime.MinValue;

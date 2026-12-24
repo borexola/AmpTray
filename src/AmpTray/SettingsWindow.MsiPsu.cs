@@ -66,6 +66,7 @@ public partial class SettingsWindow
                 options.DeviceId = device.Id;
                 options.AcceptedNotice = MsiPsuSettings.CurrentConsent;
                 options.Enabled = true;
+                options.Look = WidgetLook.From(_s);
                 Changed();
                 ShowPage("PSU");
             };
@@ -89,16 +90,34 @@ public partial class SettingsWindow
         if (!HasMsiPsu || !_s.MsiPsu.CanMonitor || _host is not IMsiPsuSettingsHost host) return;
         var options = _s.MsiPsu;
         Header("MSI MPG Ai1300TS PCIE5", Loc.T("Experimental • read-only • enabled at your own risk"));
-        Note(Loc.T("The author accepts no responsibility for damage, loss or other consequences."));
-        var stop = new Button { Content = Loc.T("Disable PSU monitoring"), Style = Res("PillButton"), HorizontalAlignment = HorizontalAlignment.Left };
-        stop.Click += (_, _) => { options.Disable(); Changed(); ShowPage("Window"); };
-        Page.Children.Add(stop);
-        Toggle(Loc.T("Show PSU panel"), null, () => options.ShowPanel, v => options.ShowPanel = v);
+        Toggle(Loc.T("Show PSU card"), Loc.T("Its own floating widget, placed and expanded on its own."),
+            () => options.ShowPanel, v => options.ShowPanel = v);
+        Toggle(Loc.T("Show WireView / GPU card"), Loc.T("GPU readings remain available on the PSU card."),
+            () => _s.MainWidgetShows, v => _s.MainWidgetShown = v);
+        if (Page.Children[Page.Children.Count - 1] is CheckBox mainShow)
+        {
+            void EnableMainSwitch() => mainShow.IsEnabled = _s.PsuWidgetAvailable || _s.ExtraCards.Any(c => c.Shows);
+            EnableMainSwitch();
+            _syncs.Add(EnableMainSwitch);
+        }
+        Segmented(Loc.T("Show as"), new[] { (Loc.T("Floating widget"), Ui.ViewModes.Widget), (Loc.T("Window"), Ui.ViewModes.Window),
+            (Loc.T("Full screen"), Ui.ViewModes.FullScreen) }, () => options.View, v => options.View = v);
+        Header(Loc.T("Panels"), null);
         Toggle(Loc.T("PSU summary"), Loc.T("Whole-PSU output, efficiency, internal temperature, fan and shared rail voltages."),
             () => options.ShowSummary, v => options.ShowSummary = v);
         Toggle(Loc.T("Connector 1 currents"), Loc.T("Six PSU-side current channels, in the manufacturer's numbering."),
             () => options.ShowConnector1, v => options.ShowConnector1 = v);
         Toggle(Loc.T("Connector 2 currents"), null, () => options.ShowConnector2, v => options.ShowConnector2 = v);
+        Toggle(Loc.T("GPU"), Loc.T("GPU readings remain available on the PSU card."),
+            () => options.Look.ShowGpu, v => options.Look.ShowGpu = v);
+        Toggle(Loc.T("GPU temperature"), null, () => options.Look.ShowGpuTemp, v => options.Look.ShowGpuTemp = v);
+        Header(Loc.T("Floating widget"), null);
+        WidgetRows(options.Look, first: false);
+        Header(Loc.T("Read-only PSU monitoring — accept the risk"), null);
+        Note(Loc.T("The author accepts no responsibility for damage, loss or other consequences."));
+        var stop = new Button { Content = Loc.T("Disable PSU monitoring"), Style = Res("PillButton"), HorizontalAlignment = HorizontalAlignment.Left };
+        stop.Click += (_, _) => { options.Disable(); Changed(); ShowPage("Window"); };
+        Page.Children.Add(stop);
         Note(Loc.T("PSU temperature is not GPU connector temperature. Rail voltage is shared, not measured separately at each pin. These readings do not feed WireView fault, logging or auto-shutdown rules."));
         Note(Loc.T("Only telemetry queries are sent. AmpTray does not initialise or configure the PSU. If it is not ready, monitoring stops; no additional commands are tried."));
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0) };
