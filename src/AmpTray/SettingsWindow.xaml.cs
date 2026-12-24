@@ -1708,9 +1708,12 @@ public partial class SettingsWindow : Window
             Toggle(Loc.T("Lock (click-through)"), Loc.T("Clicks pass through the widget. Unlock from the tray menu."),
                 () => _s.ClickThrough, v => _s.ClickThrough = v);
         }
+        // Every widget, whichever card's: held back while a fullscreen program is in front (TopmostKeeper).
+        void HideInGames() => Toggle(Loc.T("Hide in fullscreen games"), Loc.T("For games that return to the desktop when the widget appears. The in-game overlay still shows."),
+            () => _s.HideInFullscreen, v => _s.HideInFullscreen = v);
         // With several cards, each card's page has its widget's choices (on top, opacity, text size, ...).
-        if (_cardsMode) HotkeyAndLock();
-        else WidgetRows(_s, first: true, afterTopmost: HotkeyAndLock);
+        if (_cardsMode) { HideInGames(); HotkeyAndLock(); }
+        else WidgetRows(_s, first: true, afterTopmost: () => { HideInGames(); HotkeyAndLock(); });
         Segmented(Loc.T("Refresh rate"), new[] { (Loc.F("{0} s", 0.5.ToString(CultureInfo.CurrentCulture)), 500), (Loc.F("{0} s", 1), 1000), (Loc.F("{0} s", 2), 2000) },
             () => _s.PollMs, v => _s.PollMs = v);
 
@@ -2232,7 +2235,7 @@ public partial class SettingsWindow : Window
         titleRow.Children.Add(new TextBlock { Text = "AmpTray", FontSize = 22, FontWeight = FontWeights.SemiBold, FontFamily = (FontFamily)FindResource("DisplayFont"), VerticalAlignment = VerticalAlignment.Center });
         var chip = new Border { CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 2, 8, 3), Margin = new Thickness(10, 3, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         chip.SetResourceReference(Border.BackgroundProperty, "OkBrush");
-        var chipText = new TextBlock { Text = Loc.F("Version {0}", UpdateChecker.Display(UpdateChecker.Current)), FontSize = 11, FontWeight = FontWeights.SemiBold };
+        var chipText = new TextBlock { Text = Loc.F("Version {0}", UpdateChecker.CurrentDisplay), FontSize = 11, FontWeight = FontWeights.SemiBold };
         chipText.SetResourceReference(TextBlock.ForegroundProperty, "PanelSolidBrush");
         chip.Child = chipText;
         titleRow.Children.Add(chip);

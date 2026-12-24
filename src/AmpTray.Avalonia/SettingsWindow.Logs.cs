@@ -295,7 +295,7 @@ public partial class SettingsWindow
         Grid.SetColumn(text, 1);
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         titleRow.Children.Add(new TextBlock { Text = "AmpTray", FontSize = 22, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
-        var chipText = new TextBlock { Text = Loc.F("Version {0}", UpdateChecker.Display(UpdateChecker.Current)), FontSize = 11, FontWeight = FontWeight.SemiBold };
+        var chipText = new TextBlock { Text = Loc.F("Version {0}", UpdateChecker.CurrentDisplay), FontSize = 11, FontWeight = FontWeight.SemiBold };
         Ref(chipText, TextBlock.ForegroundProperty, "PanelSolidBrush");
         var chip = new Border { CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 2, 8, 3), Margin = new Thickness(10, 3, 0, 0), VerticalAlignment = VerticalAlignment.Center, Child = chipText };
         Ref(chip, Border.BackgroundProperty, "OkBrush");

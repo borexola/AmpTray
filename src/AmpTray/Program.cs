@@ -12,6 +12,7 @@ namespace AmpTray;
 ///   /service            started by the Service Control Manager; headless monitor from boot
 ///   /install-service    register and start the service (needs elevation; the installer and Settings call it)
 ///   /uninstall-service  stop and remove the service (needs elevation)
+///   /stop-service       stop the service and wait for it, keeping it registered (the installer, undoing an upgrade)
 ///   /sign-overlay       sign the overlay program for this PC so it may show above games (needs elevation; the installer calls it)
 ///   /unsign-overlay     remove the certificate that made (needs elevation; the installer calls it on removal)
 ///   /monitor:N          run the headless monitor in this process for N seconds (developer check)
@@ -32,6 +33,7 @@ public static class Program
         }
         if (Has(args, "/install-service")) return ServiceManager.Install();
         if (Has(args, "/uninstall-service")) return ServiceManager.Uninstall();
+        if (Has(args, "/stop-service")) return ServiceManager.Stop();
         if (Has(args, "/sign-overlay")) return OverlaySigning.Sign();
         if (Has(args, "/unsign-overlay")) return OverlaySigning.Unsign();
 

@@ -60,6 +60,27 @@ public static class UpdateChecker
     /// <summary>"0.0.14" rather than "0.0.14.0" for display.</summary>
     public static string Display(Version v) => v.Revision > 0 ? v.ToString(4) : v.ToString(3);
 
+    /// <summary>
+    /// The version as About shows it: a test build says what it is ("0.0.22.65-beta"), a release reads as always ("0.0.22").
+    /// <paramref name="informational"/> is the build's full version text, such as "0.0.22.65-beta+9441b33"; only its
+    /// pre-release part is used, never the commit. Comparisons (the update check) use <see cref="Current"/> alone.
+    /// </summary>
+    public static string Display(Version v, string? informational)
+    {
+        string s = informational ?? "";
+        int plus = s.IndexOf('+');
+        if (plus >= 0) s = s[..plus];
+        int dash = s.IndexOf('-');
+        string suffix = dash >= 0 ? s[dash..].Trim() : "";
+        // Letters, digits, dots and dashes only (what a version label is made of), and not without end.
+        if (suffix.Length < 2 || suffix.Length > 24 || !suffix.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-')) suffix = "";
+        return Display(v) + suffix;
+    }
+
+    /// <summary>The running app's version for About: <see cref="Display(Version, string?)"/> of the entry executable.</summary>
+    public static string CurrentDisplay => Display(Current,
+        (Assembly.GetEntryAssembly() ?? typeof(UpdateChecker).Assembly).GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
+
     /// <summary>"v1.2.3", "1.2", "v1.2.3-beta" → 1.2.3.0 (prerelease suffix ignored).</summary>
     internal static bool TryParseVersion(string tag, out Version version)
     {

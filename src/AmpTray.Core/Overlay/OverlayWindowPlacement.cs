@@ -16,6 +16,24 @@ public static class OverlayWindowPlacement
         monitor.R > monitor.L && monitor.B > monitor.T
         && window.L <= monitor.L && window.T <= monitor.T && window.R >= monitor.R && window.B >= monitor.B;
 
+    /// <summary>
+    /// Windows' own surfaces by window class: the desktop, the taskbar, Start, search, notifications, the task switcher.
+    /// One of them in front is not a game, whatever its size.
+    /// </summary>
+    public static bool IsShellSurface(ReadOnlySpan<char> className) =>
+        className is "Progman" or "WorkerW" or "Windows.UI.Core.CoreWindow" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "XamlExplorerHostIslandWindow"
+            or "TopLevelWindowForOverflowXamlIsland" or "NotifyIconOverflowWindow" or "MultitaskingViewFrame" or "ForegroundStaging";
+
+    /// <summary>
+    /// The window in front is a fullscreen program: visible, not minimized, not one of AmpTray's own (<paramref name="own"/>),
+    /// not cloaked, not one of Windows' surfaces, not a maximized window with a title bar (a window, also where the
+    /// taskbar hides itself), and it covers its whole monitor. The one rule for the overlay window and for holding the
+    /// widgets back.
+    /// </summary>
+    public static bool FullScreenInFront(bool visible, bool minimized, bool own, bool cloaked, ReadOnlySpan<char> className,
+        bool maximized, bool caption, (int L, int T, int R, int B) window, (int L, int T, int R, int B) monitor) =>
+        visible && !minimized && !own && !cloaked && !IsShellSurface(className) && !(maximized && caption) && CoversMonitor(window, monitor);
+
     /// <summary>The overlay's top-left corner on a monitor with the given scaling (1.0 = 100 %).</summary>
     public static (int X, int Y) TopLeft((int L, int T, int R, int B) monitor, double scale)
     {

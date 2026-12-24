@@ -85,6 +85,7 @@ public partial class WidgetWindow : Window
         _care.Tick += (_, _) => { StepShift(); UpdateDim(); };
         _care.Start();
         OpenWidgets.Add(this);
+        TopmostKeeper.RegisterWidget(this); // held back over a game in exclusive fullscreen, on top or not
         // A running timer and the list of widgets would keep a closed widget (another card's) alive.
         Closed += (_, _) =>
         {
@@ -403,7 +404,9 @@ public partial class WidgetWindow : Window
         if (InWindow)
         {
             Reveal();
-            _host?.Activate();
+            // Held back over a fullscreen game: it comes on screen when the hold ends; making it the window in front
+            // now would take the keyboard from the game for a window nobody sees.
+            if (_host != null && !TopmostKeeper.IsHeld(_host)) _host.Activate();
             return;
         }
         if (!IsVisible) Show();

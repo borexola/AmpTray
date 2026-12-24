@@ -445,5 +445,7 @@
   "Shown above games": "Vises oven på spil",
   "Waiting for a fullscreen game": "Venter på et spil i fuldskærm",
   "Not available: install AmpTray with the installer and tick the overlay option": "Ikke tilgængelig: installer AmpTray med installationsprogrammet, og sæt flueben ved overlay-indstillingen",
-  "Works in borderless and most fullscreen games. For true exclusive fullscreen use RivaTuner.": "Virker i spil uden kant og i de fleste fuldskærmsspil. Brug RivaTuner til ægte eksklusiv fuldskærm."
+  "Works in borderless and most fullscreen games. For true exclusive fullscreen use RivaTuner.": "Virker i spil uden kant og i de fleste fuldskærmsspil. Brug RivaTuner til ægte eksklusiv fuldskærm.",
+  "Hide in fullscreen games": "Skjul i spil i fuld skærm",
+  "For games that return to the desktop when the widget appears. The in-game overlay still shows.": "Til spil, der vender tilbage til skrivebordet, når widgetten vises. Overlayet i spil vises stadig."
 }

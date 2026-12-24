@@ -26,6 +26,7 @@ public static class OverlaySigning
 {
     public const string OverlayExe = "AmpTray.Overlay.exe";
     private const int Ok = 0, Failed = 1, NotInstalled = 2, NoOverlay = 3, NotProtected = 4;
+    private const int VerifyTries = 10, VerifyWaitMs = 500;
 
     /// <summary>Elevated entry point (AmpTray.exe /sign-overlay). Returns a process exit code.</summary>
     public static int Sign()
@@ -82,7 +83,7 @@ public static class OverlaySigning
         string container = "AmpTray-overlay-" + Guid.NewGuid().ToString("N");
         CngKey? key = null;
         string? added = null;
-        bool done = false;
+        bool done = false, keyHandled = false, keyGone = false;
         try
         {
             int removed = RemoveCertificates();
@@ -113,8 +114,25 @@ public static class OverlaySigning
             Log(LogLevel.Info, "Overlay signing: the certificate is trusted on this PC");
 
             file.Flush(true);
-            int verify = Authenticode.Verify(exe, file.SafeFileHandle);
-            if (verify != 0) throw new InvalidOperationException($"Windows does not accept the signature (0x{verify:X8})");
+            // The key goes before the signature is looked at: nothing more is signed with it whatever comes next.
+            keyGone = DeleteKey(key, container);
+            keyHandled = true;
+            if (!keyGone) throw new InvalidOperationException("the signing key could not be deleted");
+            Log(LogLevel.Info, "Overlay signing: the signing key is deleted");
+
+            // Windows may need a moment to see a root certificate that was only just added (seen once, right after
+            // another certificate of ours was removed): "root not trusted" is asked again, on the same open file.
+            // Any other answer is final at once.
+            int verify = 0, tries = 0;
+            while (true)
+            {
+                tries++;
+                verify = Authenticode.Verify(exe, file.SafeFileHandle);
+                if (!OverlayCertificate.RootNotSeenYet(verify) || tries >= VerifyTries) break;
+                System.Threading.Thread.Sleep(VerifyWaitMs);
+            }
+            Log(LogLevel.Info, $"Overlay signing: Windows looked at the signature {tries} time(s)");
+            if (verify != 0) throw new InvalidOperationException($"Windows does not accept the signature (0x{verify:X8}) after {tries} tries");
             done = true;
         }
         catch (Exception ex)
@@ -124,9 +142,12 @@ public static class OverlaySigning
         finally
         {
             // The key goes whatever happened: with it gone the certificate can sign nothing more.
-            bool gone = DeleteKey(key, container);
-            if (gone) Log(LogLevel.Info, "Overlay signing: the signing key is deleted");
-            else
+            if (!keyHandled)
+            {
+                keyGone = DeleteKey(key, container);
+                if (keyGone) Log(LogLevel.Info, "Overlay signing: the signing key is deleted");
+            }
+            if (!keyGone)
             {
                 Log(LogLevel.Error, "Overlay signing failed: the signing key could not be deleted; the certificate is not kept");
                 done = false;

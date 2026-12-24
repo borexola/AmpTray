@@ -248,8 +248,14 @@ public partial class WidgetWindow
     /// <summary>The full-screen view, once its window really covers a screen (not while it waits in a window for its screen).</summary>
     private bool CoversScreen => _view == ViewModes.FullScreen && _host is { IsFullScreen: true };
 
-    /// <summary>The window the app's own dialogs belong to while the content is shown in it, so they open in front of it and stay there.</summary>
-    public Window? DialogOwner => InWindow && _host is { IsVisible: true } h ? h : null;
+    /// <summary>
+    /// The window the app's own dialogs belong to while the content is shown in it, so they open in front of it and stay there.
+    /// None while it is held back over a fullscreen game: what belongs to a window that is off screen is off screen too.
+    /// </summary>
+    public Window? DialogOwner => InWindow && _host is { IsVisible: true } h && !TopmostKeeper.IsHeld(h) ? h : null;
+
+    /// <summary>The window the dialogs would belong to is held back over a fullscreen game right now.</summary>
+    public bool DialogOwnerHeld => InWindow && _host is { IsVisible: true } h && TopmostKeeper.IsHeld(h);
 
     /// <summary>On screen: shown and, for the window, not minimized.</summary>
     public bool Shown => InWindow ? _host is { IsVisible: true } h && h.WindowState != WindowState.Minimized : IsVisible;
@@ -497,13 +503,13 @@ public partial class WidgetWindow
         host.Closed += (_, _) =>
         {
             // Closed for good, by something other than the user: the content is let go, and a new window is made when it is next shown.
-            TopmostKeeper.Unregister(host);
             if (!ReferenceEquals(_host, host)) return;
             _hostSettle.Stop();
             host.Content = null;
             _host = null;
             _hostPlaced = false;
         };
+        TopmostKeeper.RegisterWidget(host);
         if (_topmost) TopmostKeeper.Register(host);
         return host;
     }

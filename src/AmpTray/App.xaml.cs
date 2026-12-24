@@ -121,6 +121,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             }
             catch (ObjectDisposedException) { }
         }) { IsBackground = true, Name = "Show signal" }.Start();
+        TopmostKeeper.HoldChanged += OnHoldChanged;
 
         // A crash on any thread: log it, record it, and let a fresh copy take over (see CrashRecovery).
         AppDomain.CurrentDomain.UnhandledException += (_, ex) => CrashRecovery.Handle(ex.ExceptionObject as Exception, "background", ReleaseSingleInstance);
@@ -499,6 +500,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     protected override void OnExit(ExitEventArgs e)
     {
         AppLog.Info("app", "exit", "AmpTray exiting", ("code", e.ApplicationExitCode));
+        TopmostKeeper.StopUrgentRecovery();
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         SystemEvents.TimeChanged -= OnTimeChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
@@ -535,6 +537,10 @@ public partial class App : System.Windows.Application, ISettingsHost
         // "Always on top" (card 1's) also decides whether the widget, fault flash and countdown are pushed back above games.
         // Another card's widget that is on top is kept there on its own account (TopmostKeeper.Register, always).
         TopmostKeeper.Enabled = s.Topmost;
+        // Over a fullscreen game the widgets are held back (issue #12): always in exclusive fullscreen, and with this
+        // setting for any fullscreen program in front. An alert that brings the widget to the front is never held.
+        TopmostKeeper.HideInFullscreen = s.HideInFullscreen;
+        TopmostKeeper.AlertInFront = _alerting && s.BringToFront;
         _window.SetTopmost(s.Topmost);
         // Card 1's "Show widget" switched, or the last other card gone: its widget follows, the others stay as they are.
         // At least one widget is always on: no other card shows one (the last was switched off or removed), so card 1's
@@ -689,6 +695,17 @@ public partial class App : System.Windows.Application, ISettingsHost
 
     private void OpenSettings() => OpenSettings(null);
 
+    /// <summary>A hold over a fullscreen game began or ended: Settings belongs to the panel window again once that is back.</summary>
+    private void OnHoldChanged()
+    {
+        if (_settingsWindow != null) KeepInFront(_settingsWindow, activate: false); // the game keeps the keyboard
+        // A countdown opened while the panel was held belongs to nothing; with the panel back it must stay in front of
+        // it, whatever is clicked.
+        if (_window?.DialogOwner is { } owner)
+            foreach (var countdown in Windows.OfType<ShutdownCountdownWindow>().ToArray())
+                if (countdown.Owner == null && countdown.IsVisible) countdown.Owner = owner;
+    }
+
     private void OpenSettings(string? page)
     {
         if (_settingsWindow != null)
@@ -709,15 +726,20 @@ public partial class App : System.Windows.Application, ISettingsHost
     /// cover the whole screen: the dialog belongs to it, and is always on top whenever it is. (Being
     /// given an owner does not by itself lift a window that is already open above an always-on-top one.)
     /// Over the floating widget it is an ordinary window again.
+    /// <paramref name="activate"/>: also make it the window in front, as when the user opened it or changed the view;
+    /// not when it only follows a hold over a game that began or ended.
     /// </summary>
-    private void KeepInFront(Window dialog)
+    private void KeepInFront(Window dialog, bool activate = true)
     {
+        // The panel is held back over a fullscreen game: the dialog was let go of (TopmostKeeper) and stays as it is,
+        // on top or not; it belongs to the panel again when the hold ends (OnHoldChanged).
+        if (_window?.DialogOwnerHeld == true) return;
         var owner = _window?.DialogOwner;
         bool top = owner is { Topmost: true };
         if (ReferenceEquals(dialog.Owner, owner) && dialog.Topmost == top) return;
         dialog.Owner = owner;
         dialog.Topmost = top;
-        if (owner != null && dialog.IsVisible) dialog.Activate();
+        if (activate && owner != null && dialog.IsVisible) dialog.Activate();
     }
 
     // ===== Device events (UI thread) =====
@@ -1655,6 +1677,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     {
         _alerting = true;
         _alertMessage = message;
+        TopmostKeeper.AlertInFront = _settings.BringToFront; // before anything is shown: a held widget comes back for the alert
         _window?.HideAlert();
         _window?.ShowAlert(message, _settings.FlashWidget);
         foreach (var win in _cardWidgets.Values)
@@ -1678,6 +1701,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     {
         _alerting = false;
         _testing = false;
+        TopmostKeeper.AlertInFront = false;
         _testTimer?.Stop();
         _window?.HideAlert();
         foreach (var win in _cardWidgets.Values) win.HideAlert();

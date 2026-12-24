@@ -138,6 +138,27 @@ public static class ServiceManager
     }
 
     /// <summary>
+    /// Stops the service and waits until it has stopped, leaving it registered. For the installer undoing a failed
+    /// upgrade: the files can only be put back once nothing runs from them.
+    /// </summary>
+    public static int Stop()
+    {
+        try
+        {
+            if (!IsInstalled()) return 0;
+            Run("sc.exe", $"stop {Name}");
+            for (int i = 0; i < 60 && !IsStopped(); i++) Thread.Sleep(500);
+            ServiceSettings.Log(IsStopped() ? "Service stopped" : "Service did not stop in time");
+            return IsStopped() ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            ServiceSettings.Log("Service stop failed: " + ex.Message);
+            return 1;
+        }
+    }
+
+    /// <summary>
     /// Runs this exe elevated with the given switch (UAC prompt) and waits for it.
     /// Returns false if the user declined or the command failed.
     /// </summary>

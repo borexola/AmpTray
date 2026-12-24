@@ -123,6 +123,7 @@ public sealed class FaultAlert : IDisposable
         Native.SetWindowPos(new WindowInteropHelper(win).Handle, Native.HWND_TOPMOST,
             bounds.Left, bounds.Top, bounds.Width, bounds.Height, Native.SWP_NOACTIVATE);
         TopmostKeeper.Register(win); // stays above a borderless game; released when the overlay closes
+        TopmostKeeper.RegisterUrgent(win, takesKeyboard: false); // and is seen over a game in exclusive fullscreen
 
         var pulse = new DoubleAnimation(1.0, 0.15, TimeSpan.FromMilliseconds(450))
         {

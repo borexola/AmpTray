@@ -42,6 +42,10 @@
     <Property Id="APPLANGUAGE" Value="auto" Secure="yes" />
     <!-- 1 = also register the background service (runs from boot, before sign-in). INSTALLSERVICE=0 to skip. -->
     <Property Id="INSTALLSERVICE" Value="1" Secure="yes" />
+    <!-- Whether the service was registered before this install changed anything: what a failed upgrade puts back. -->
+    <Property Id="SERVICEWASINSTALLED" Secure="yes">
+      <RegistrySearch Id="ServiceWasInstalled" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\AmpTray" Name="ImagePath" Type="raw" />
+    </Property>
     <!-- 1 = let the in-game overlay window show above games: the installer signs AmpTray.Overlay.exe on this PC with a
          certificate made here, which is added to this PC's trusted roots (its key is deleted at once).
          Not set or 0 = off, the default. A checkbox is ticked while its property has any value, so there is no
@@ -115,6 +119,48 @@
     <CustomAction Id="UninstallService" Directory="INSTALLFOLDER"
                   ExeCommand="&quot;[INSTALLFOLDER]AmpTray.exe&quot; /uninstall-service"
                   Execute="deferred" Impersonate="no" Return="ignore" />
+    <!-- When Windows Installer undoes a failed or cancelled install, the service is undone too. Without this the
+         service the new files had started kept running: Windows could not remove its files (they were left behind as
+         .tmp files), and after a failed upgrade the old version's service was really the new program.
+         A rollback action runs only then, and in reverse order of its place in the sequence:
+         - InstallServiceRollback, where there was no service before (a fresh install, or an upgrade of an install
+           without one): stop and remove the service;
+         - StopServiceRollback, where there was one (an upgrade): stop it and wait, and keep it registered. The old
+           version's own removal has nothing that would register it again, and nothing of this package can run
+           after the old files are back (Windows undoes this package first, then the removal of the old one; an
+           action before RemoveExistingProducts is refused with error 2613).
+         Both are right before InstallService, so undone right after it and before the files go, with the new exe,
+         which is still there at that point.
+         - StartServiceAfterError / StartServiceAfterCancel run when an install, upgrade, repair or removal has ended
+           in an error or was cancelled, after everything is undone, wherever a service was registered before: the
+           files are as they were and the service, if it is still registered, is started again. This also covers
+           StopOwnProcesses above, which stops the service before anything can fail. Not in the removal that is part
+           of an upgrade (UPGRADINGPRODUCTCODE): the upgrading package does it at its own end.
+           sc start is allowed for signed-in users by the service's access rules.
+         - UninstallServiceRollback, when this version is being removed (also by a later version's upgrade) and that
+           is undone: right before UninstallService, so undone after the files are back, and this exe registers and
+           starts its service again.
+         What cannot be put right from here: versions up to 0.0.22 have no UninstallServiceRollback. When an upgrade
+         from one of them fails or is cancelled after the old version removed its service and before InstallService of
+         this package has registered it again (while files are copied, say), or with INSTALLSERVICE=0, the old version comes back
+         without its service: there is nothing left to start, and only the old package could have registered it
+         again. The user turns the service on again in Settings. -->
+    <CustomAction Id="InstallServiceRollback" Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]AmpTray.exe&quot; /uninstall-service"
+                  Execute="rollback" Impersonate="no" Return="ignore" />
+    <CustomAction Id="StopServiceRollback" Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]AmpTray.exe&quot; /stop-service"
+                  Execute="rollback" Impersonate="no" Return="ignore" />
+    <CustomAction Id="UninstallServiceRollback" Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]AmpTray.exe&quot; /install-service"
+                  Execute="rollback" Impersonate="no" Return="ignore" />
+    <!-- The command of the two start actions has a property of its own (WixSilentExec reads WixSilentExecCmdLine) and
+         is set before StopOwnProcesses: a Cancel while that action still runs skips whatever comes after it, and a
+         command set only then left the service stopped. -->
+    <SetProperty Id="WixSilentExecCmdLine" Action="SetStartServiceCmdLine" Sequence="execute" Before="StopOwnProcesses"
+                 Value="&quot;[System64Folder]sc.exe&quot; start AmpTray" />
+    <CustomAction Id="StartServiceAfterError" BinaryRef="Wix4UtilCA_X64" DllEntry="WixSilentExec" Execute="immediate" Return="ignore" />
+    <CustomAction Id="StartServiceAfterCancel" BinaryRef="Wix4UtilCA_X64" DllEntry="WixSilentExec" Execute="immediate" Return="ignore" />
     <!-- In-game overlay window: the exe signs its overlay program for this PC (elevated, as SYSTEM) once the files are
          in place. The certificate goes again before the files do, on uninstall and on the old side of an upgrade, and
          an install without the option leaves none. A failure does not fail the install: Settings then says the
@@ -141,25 +187,34 @@
                   Execute="rollback" Impersonate="no" Return="ignore" />
     <?ifdef TestFail?>
     <!-- Test builds only (wix build -d TestFail=1, never build.ps1): TESTFAIL=1 fails an install after the overlay is
-         signed, TESTFAIL=2 fails an uninstall after its certificate is removed, to see what a rollback leaves. -->
+         signed, TESTFAIL=2 fails an uninstall after its certificate is removed, TESTFAIL=3 fails anything early (before
+         the service or the certificate is touched), to see what a rollback leaves. -->
     <Property Id="TESTFAIL" Secure="yes" />
     <CustomAction Id="TestFailInstall" Directory="INSTALLFOLDER" ExeCommand="&quot;[SystemFolder]cmd.exe&quot; /c exit 1"
                   Execute="deferred" Impersonate="no" Return="check" />
     <CustomAction Id="TestFailUninstall" Directory="INSTALLFOLDER" ExeCommand="&quot;[SystemFolder]cmd.exe&quot; /c exit 1"
                   Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="TestFailEarly" Directory="TARGETDIR" ExeCommand="&quot;[SystemFolder]cmd.exe&quot; /c exit 1"
+                  Execute="deferred" Impersonate="no" Return="check" />
     <?endif?>
     <InstallExecuteSequence>
       <Custom Action="StopOwnProcesses" After="CostFinalize" Condition="NOT REMOVE OR REMOVE=&quot;ALL&quot;" />
       <Custom Action="UninstallService" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot;" />
+      <Custom Action="UninstallServiceRollback" Before="UninstallService" Condition="Installed AND REMOVE=&quot;ALL&quot; AND SERVICEWASINSTALLED" />
       <Custom Action="UnsignOverlay" Before="UninstallService" Condition="Installed AND REMOVE=&quot;ALL&quot;" />
       <Custom Action="UnsignOverlayRollback" Before="UnsignOverlay" Condition="Installed AND REMOVE=&quot;ALL&quot; AND OVERLAYWINDOWSAVED = &quot;#1&quot;" />
       <Custom Action="InstallService" After="InstallFiles" Condition="NOT REMOVE AND INSTALLSERVICE=1" />
+      <Custom Action="InstallServiceRollback" Before="InstallService" Condition="NOT REMOVE AND INSTALLSERVICE=1 AND NOT Installed AND NOT SERVICEWASINSTALLED" />
+      <Custom Action="StopServiceRollback" Before="InstallService" Condition="NOT REMOVE AND INSTALLSERVICE=1 AND NOT Installed AND SERVICEWASINSTALLED" />
+      <Custom Action="StartServiceAfterError" OnExit="error" Condition="SERVICEWASINSTALLED AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="StartServiceAfterCancel" OnExit="cancel" Condition="SERVICEWASINSTALLED AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="SignOverlayRollback" After="InstallService" Condition="NOT REMOVE AND OVERLAYWINDOW=1" />
       <Custom Action="SignOverlay" After="SignOverlayRollback" Condition="NOT REMOVE AND OVERLAYWINDOW=1" />
       <Custom Action="UnsignOverlayNotAsked" After="SignOverlay" Condition="NOT REMOVE AND NOT (OVERLAYWINDOW=1)" />
       <?ifdef TestFail?>
       <Custom Action="TestFailInstall" After="UnsignOverlayNotAsked" Condition="NOT REMOVE AND TESTFAIL=1" />
       <Custom Action="TestFailUninstall" After="UnsignOverlay" Condition="Installed AND REMOVE=&quot;ALL&quot; AND TESTFAIL=2" />
+      <Custom Action="TestFailEarly" After="ProcessComponents" Condition="TESTFAIL=3" />
       <?endif?>
       <Custom Action="LaunchWidget" After="InstallFinalize" Condition="NOT REMOVE AND UILevel &gt; 3" />
     </InstallExecuteSequence>

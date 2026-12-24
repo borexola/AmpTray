@@ -12,6 +12,7 @@ public sealed class Settings : IWidgetLook
     public double? Left { get; set; }
     public double? Top { get; set; }
     public bool Topmost { get; set; } = true;
+    public bool HideInFullscreen { get; set; }      // Windows: every widget is held back while a fullscreen program is in front (issue #12)
     public bool ClickThrough { get; set; }
     public double Opacity { get; set; } = 1.0;      // 0.05 .. 1.0
     public bool OpaqueOnHover { get; set; } = true; // fade back to 100 % while the mouse is over the widget

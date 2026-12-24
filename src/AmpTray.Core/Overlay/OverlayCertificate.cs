@@ -31,6 +31,12 @@ public static class OverlayCertificate
         return request.CreateSelfSigned(now.AddDays(-1), now.AddYears(ValidYears));
     }
 
+    /// <summary>
+    /// Windows' answer to "is this signature good" that can be a root certificate added a moment ago and not seen yet:
+    /// 0x800B0109 (the root is not trusted) and 0x800B010A (no chain to a trusted root). Only these are asked again.
+    /// </summary>
+    public static bool RootNotSeenYet(int verifyResult) => verifyResult is unchecked((int)0x800B0109) or unchecked((int)0x800B010A);
+
     /// <summary>The certificate without its private key: what goes into the trusted roots.</summary>
     public static X509Certificate2 PublicOnly(X509Certificate2 certificate) => X509CertificateLoader.LoadCertificate(certificate.RawData);
 

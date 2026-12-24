@@ -186,10 +186,9 @@ internal static unsafe class OverlayWindow
         // AmpTray's own full-screen view shows all of this already.
         if (pid == _self || pid == _parentPid) return false;
         int cloaked = 0;
-        if (DwmGetWindowAttribute(front, DWMWA_CLOAKED, &cloaked, sizeof(int)) == 0 && cloaked != 0) return false;
-        if (IsShellSurface(front)) return false;
-        // A maximized window with a title bar is a window, also where the taskbar hides itself.
-        if (IsZoomed(front) != 0 && (GetWindowLongW(front, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) return false;
+        bool isCloaked = DwmGetWindowAttribute(front, DWMWA_CLOAKED, &cloaked, sizeof(int)) == 0 && cloaked != 0;
+        char* name = stackalloc char[64];
+        int length = Math.Max(0, GetClassNameW(front, name, 64));
         RECT r;
         if (GetWindowRect(front, &r) == 0) return false;
         IntPtr handle = MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST);
@@ -198,16 +197,8 @@ internal static unsafe class OverlayWindow
         monitor = (info.rcMonitor.L, info.rcMonitor.T, info.rcMonitor.R, info.rcMonitor.B);
         uint dpiX = 0, dpiY = 0;
         if (GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &dpiX, &dpiY) == 0 && dpiX > 0) scale = dpiX / 96.0;
-        return OverlayWindowPlacement.CoversMonitor((r.L, r.T, r.R, r.B), monitor);
-    }
-
-    private static bool IsShellSurface(IntPtr h)
-    {
-        char* name = stackalloc char[64];
-        int length = GetClassNameW(h, name, 64);
-        if (length <= 0) return false;
-        var c = new ReadOnlySpan<char>(name, length);
-        return c is "Progman" or "WorkerW" or "Windows.UI.Core.CoreWindow" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "XamlExplorerHostIslandWindow"
-            or "TopLevelWindowForOverflowXamlIsland" or "NotifyIconOverflowWindow" or "MultitaskingViewFrame" or "ForegroundStaging";
+        // The rule itself is in Core (OverlayWindowPlacement), shared with AmpTray, which holds its widgets back by it.
+        return OverlayWindowPlacement.FullScreenInFront(visible: true, minimized: false, own: false, isCloaked, new ReadOnlySpan<char>(name, length),
+            IsZoomed(front) != 0, (GetWindowLongW(front, GWL_STYLE) & WS_CAPTION) == WS_CAPTION, (r.L, r.T, r.R, r.B), monitor);
     }
 }
