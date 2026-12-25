@@ -914,6 +914,7 @@ public partial class App : System.Windows.Application, ISettingsHost
                 if (port != null) AppLog.Info("device", "connected", $"WireView connected on {port} ({c.Label})", ("port", port), ("card", c.Card.Id));
                 else AppLog.Warn("device", "disconnected", $"WireView disconnected ({c.Label})", ("card", c.Card.Id));
                 if (port == null && _cardWidgets.TryGetValue(c, out var win)) win.ShowDisconnected(null);
+                UpdateTray(force: true);
             });
             w.Start();
             return w;
@@ -2275,18 +2276,21 @@ public partial class App : System.Windows.Application, ISettingsHost
         if (!force && (DateTime.UtcNow - _trayStamp).TotalSeconds < 2) return;
         _trayStamp = DateTime.UtcNow;
 
+        // The first connected WireView drives the tray, even when assigned to another GPU
+        // or a hidden card. Card order is stable; disconnected watchers have no Last sample.
+        var meter = _last ?? _extras.Select(w => w.Last).FirstOrDefault(s => s != null);
         // The main card has no fault but another card's meter has: the fault line names that card.
         var faulty = _extras.FirstOrDefault(w => w.FaultStatus != 0);
         string? otherFault = faulty == null ? null : Loc.T("FAULT:") + " " + faulty.Label + ": " + Names(faulty.FaultStatus);
         string text;
-        if (_last == null)
+        if (meter == null)
         {
             text = "WireView: " + Loc.T("searching for device…");
             if (otherFault != null) text += "\n" + otherFault;
         }
         else
         {
-            var s = _last;
+            var s = meter;
             string temp = double.IsNaN(s.MaxTempC) ? "" : $" · {s.MaxTempC:0.0} °C";
             string faults = s.HasActiveFault ? Loc.T("FAULT:") + " " + Names(s.FaultStatus)
                 : otherFault ?? (s.HasLoggedFault ? Loc.T("Faults logged earlier") : Loc.T("No faults"));
@@ -2301,7 +2305,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             _tray.Text = text;
         }
 
-        RenderTrayIcon(_last);
+        RenderTrayIcon(meter);
     }
 
     /// <summary>Tiny live bar chart of the six wires, tinted by overall status, in theme colours.</summary>

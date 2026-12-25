@@ -433,7 +433,7 @@
   "Listed by USB ID: another board that shares it can appear here.": "Vist efter USB-id: en anden enhed, der deler det, kan også dukke op her.",
   "None": "Ingen",
   "WireView": "WireView",
-  "A card is a GPU and the WireView on its power cable. Card 1 is the one the tray icon, the window and full screen follow; every card gets the same alerts, shutdown rules and logging.": "Et kort er en GPU og den WireView, der sidder på dens strømkabel. Kort 1 er det, bakkeikonet, vinduet og fuld skærm følger; alle kort får samme alarmer, nedlukningsregler og logning.",
+  "A card is a GPU and the WireView on its power cable. The tray icon follows the first connected WireView; every card gets the same alerts, shutdown rules and logging.": "Et kort er en GPU og den WireView, der sidder på dens strømkabel. Bakkeikonet følger den første tilsluttede WireView; alle kort får samme alarmer, nedlukningsregler og logning.",
   "Card {0}": "Kort {0}",
   "Its own floating widget, placed and expanded on its own.": "Sin egen svævende widget, der placeres og udvides for sig.",
   "The WireView seems to be on {0}.": "WireView ser ud til at sidde på {0}.",

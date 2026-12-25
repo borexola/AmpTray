@@ -433,7 +433,7 @@
   "Listed by USB ID: another board that shares it can appear here.": "Wyświetlane według identyfikatora USB: może się tu pojawić inne urządzenie, które go współdzieli.",
   "None": "Brak",
   "WireView": "WireView",
-  "A card is a GPU and the WireView on its power cable. Card 1 is the one the tray icon, the window and full screen follow; every card gets the same alerts, shutdown rules and logging.": "Karta to GPU i WireView na jego kablu zasilającym. Za kartą 1 podążają ikona w zasobniku, okno i pełny ekran; każda karta ma te same alerty, reguły wyłączania i logowanie.",
+  "A card is a GPU and the WireView on its power cable. The tray icon follows the first connected WireView; every card gets the same alerts, shutdown rules and logging.": "Karta to GPU i WireView na jego kablu zasilającym. Ikona w zasobniku pokazuje pierwszy podłączony WireView; każda karta ma te same alerty, reguły wyłączania i logowanie.",
   "Card {0}": "Karta {0}",
   "Its own floating widget, placed and expanded on its own.": "Własny pływający widżet, umieszczany i rozwijany niezależnie.",
   "The WireView seems to be on {0}.": "WireView wydaje się być na {0}.",

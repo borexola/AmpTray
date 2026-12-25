@@ -38,6 +38,10 @@ Press **Acknowledge** to silence an alert. WireView fault clearing is off by def
 
 English, French, Danish and Polish are available. **Settings → Logs** shows connections, faults, shutdown events and errors.
 
+The tray's six live bars and WireView tooltip readings follow the **first connected WireView in
+card order**, even when it belongs to another GPU or its card is hidden. If it disconnects,
+the tray falls back to the next connected WireView.
+
 ### Temporary Windows freeze diagnostics
 
 This investigation build automatically writes **`%ProgramData%\AmpTray\freeze-diagnostics.txt`**

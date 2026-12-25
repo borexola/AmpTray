@@ -477,6 +477,7 @@ public partial class App : Application
         if (port != null) AppLog.Info("device", "connected", "WireView connected on " + port + " (" + w.Label + ")", ("port", port), ("card", w.Card.Id));
         else AppLog.Warn("device", "disconnected", "WireView disconnected (" + w.Label + ")", ("card", w.Card.Id));
         if (port == null && _cardWidgets.TryGetValue(w, out var win)) win.ShowDisconnected(null);
+        UpdateTray(force: true);
     }
 
     private void OnExtra(CardWatch w, bool deviceFresh, bool gpuFresh)
