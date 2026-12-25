@@ -94,6 +94,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     /// <summary>The main card's GPU name as last seen, so its label does not change while the GPU is briefly away.</summary>
     private string? _mainGpuName;
     private bool _shutdownIssued, _mutexWarned, _deferredToService;
+    private bool _cancellingAll; // CancelPendingShutdown is closing the countdown: the service has been told already
     private DateTime _shutdownRetryNotBefore = DateTime.MinValue;
     private Forms.ToolStripMenuItem? _armItem, _cancelShutdownItem;
     private string _iconKey = "";
@@ -353,7 +354,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         if (hadSomething)
         {
             PcShutdown.Log(_settings.LogFolder, $"Shutdown timers reset: {why}");
-            AppLog.Info("shutdown", "reset", "Shutdown timers reset: " + why);
+            PcShutdown.LogEventLater(() => AppLog.Info("shutdown", "reset", "Shutdown timers reset: " + why));
         }
         RefreshMenu();
     }
@@ -561,7 +562,13 @@ public partial class App : System.Windows.Application, ISettingsHost
 
     protected override void OnExit(ExitEventArgs e)
     {
-        AppLog.Info("app", "exit", "AmpTray exiting", ("code", e.ApplicationExitCode));
+        // A Cancel clicked just before Exit still has to reach the service; briefly, and never for long.
+        ServiceStandDown.Finish(TimeSpan.FromSeconds(1));
+        // Behind the shutdown entries still queued, and through their writer: written directly, this
+        // line would wait without a bound for an entry of theirs that is stuck in the event log.
+        int exitCode = e.ApplicationExitCode;
+        PcShutdown.LogEventLater(() => AppLog.Info("app", "exit", "AmpTray exiting", ("code", exitCode)));
+        PcShutdown.FlushEvents(TimeSpan.FromMilliseconds(500));
         TopmostKeeper.StopUrgentRecovery();
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         SystemEvents.TimeChanged -= OnTimeChanged;
@@ -1501,23 +1508,26 @@ public partial class App : System.Windows.Application, ISettingsHost
         foreach (var p in _pending)
         {
             if (!_notifiedPending.Contains((p.Rule, p.Card)))
-                AppLog.Warn("shutdown", "pending", "Shutdown rule counting down: " + p.Condition, ("rule", p.Rule), ("remaining", p.Remaining.ToString(@"m\:ss")));
+            {
+                string remaining = p.Remaining.ToString(@"m\:ss");
+                PcShutdown.LogEventLater(() => AppLog.Warn("shutdown", "pending", "Shutdown rule counting down: " + p.Condition, ("rule", p.Rule), ("remaining", remaining)));
+            }
             if (_notifiedPending.Add((p.Rule, p.Card)) && _tray != null)
                 _tray.ShowBalloonTip(8000, Loc.T("Auto shutdown pending"),
                     p.Condition + ". " + Loc.F("The PC shuts down in {0} unless it clears.", ShutdownMonitor.Minutes(p.Remaining.TotalMinutes)) + " " +
                     Loc.T("Cancel from the widget or tray menu."), Forms.ToolTipIcon.Warning);
         }
         foreach (var r in _notifiedPending.Where(r => _pending.All(p => (p.Rule, p.Card) != r)).ToList())
-            AppLog.Info("shutdown", "cleared", "Shutdown rule no longer counting down", ("rule", r.Rule));
+            PcShutdown.LogEventLater(() => AppLog.Info("shutdown", "cleared", "Shutdown rule no longer counting down", ("rule", r.Rule)));
         _notifiedPending.RemoveWhere(r => _pending.All(p => (p.Rule, p.Card) != r));
 
         // Condition cleared during the on-screen countdown: stand down.
         if (_countdown != null && _countdownRule is { } cr && _pending.All(p => (p.Rule, p.Card) != cr))
         {
-            PcShutdown.Log(_settings.LogFolder, "Countdown aborted: condition cleared");
-            AppLog.Info("shutdown", "countdown-aborted", "Countdown aborted: condition cleared");
             _countdown.Abort();
             _countdown = null;
+            PcShutdown.Log(_settings.LogFolder, "Countdown aborted: condition cleared");
+            PcShutdown.LogEventLater(() => AppLog.Info("shutdown", "countdown-aborted", "Countdown aborted: condition cleared"));
         }
 
         if (result.Triggered != null && _countdown == null && !_shutdownIssued && now >= _shutdownRetryNotBefore)
@@ -1533,7 +1543,8 @@ public partial class App : System.Windows.Application, ISettingsHost
                 if (!_deferredToService)
                 {
                     PcShutdown.Log(_settings.LogFolder, "Rule triggered in the widget; the background service issues the shutdown");
-                    AppLog.Warn("shutdown", "deferred", "Rule triggered; the background service issues the shutdown", ("condition", result.Triggered.Condition));
+                    string condition = result.Triggered.Condition;
+                    PcShutdown.LogEventLater(() => AppLog.Warn("shutdown", "deferred", "Rule triggered; the background service issues the shutdown", ("condition", condition)));
                 }
                 _deferredToService = true;
             }
@@ -1562,27 +1573,30 @@ public partial class App : System.Windows.Application, ISettingsHost
             return;
         }
 
-        PcShutdown.Log(folder, "Countdown started: " + reason);
-        AppLog.Warn("shutdown", "countdown", "Shutdown countdown started: " + reason, ("seconds", cfg.CountdownSeconds));
+        int seconds = cfg.CountdownSeconds;
         _countdownRule = (p.Rule, p.Card);
-        _countdown = new ShutdownCountdownWindow(reason, cfg.CountdownSeconds, test: false);
+        _countdown = new ShutdownCountdownWindow(reason, seconds, test: false);
         _countdown.Elapsed += () => { _countdown = null; Execute(reason); };
         _countdown.Cancelled += () =>
         {
+            // What stops the shutdown first; then what is shown; logging last (it may wait for a file).
             _countdown = null;
             SuppressRule(p);
-            StandDownService(); // in case the service started meanwhile and is timing the same rule
-            PcShutdown.Log(folder, "Cancelled by user: " + reason);
-            AppLog.Info("shutdown", "cancelled", "Shutdown cancelled by user: " + reason);
+            if (!_cancellingAll) StandDownService(); // in case the service started meanwhile and is timing the same rule
             RefreshMenu();
+            PcShutdown.Log(folder, "Cancelled by user: " + reason);
+            PcShutdown.LogEventLater(() => AppLog.Info("shutdown", "cancelled", "Shutdown cancelled by user: " + reason));
         };
         _countdown.Owner = _window?.DialogOwner; // in front of a full-screen panel, whatever is clicked
         _countdown.Show();
+        // The countdown is on screen and running before anything is written about it.
+        PcShutdown.Log(folder, "Countdown started: " + reason);
+        PcShutdown.LogEventLater(() => AppLog.Warn("shutdown", "countdown", "Shutdown countdown started: " + reason, ("seconds", seconds)));
 
         void Execute(string why)
         {
             _shutdownIssued = true;
-            AppLog.Error("shutdown", "executed", "Shutting down the PC: " + why);
+            PcShutdown.LogEventLater(() => AppLog.Error("shutdown", "executed", "Shutting down the PC: " + why));
             bool started = PcShutdown.Execute(why, folder, message => Dispatcher.BeginInvoke(() => OnShutdownFailed(message)));
             if (!started) OnShutdownFailed("shutdown.exe could not be started.");
         }
@@ -1599,7 +1613,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     /// <summary>Windows refused (e.g. a restart is already scheduled): warn, and try again in a minute if the rule still holds.</summary>
     private void OnShutdownFailed(string message)
     {
-        AppLog.Error("shutdown", "failed", "Shutdown command failed: " + message);
+        PcShutdown.LogEventLater(() => AppLog.Error("shutdown", "failed", "Shutdown command failed: " + message));
         _shutdownIssued = false;
         _shutdownRetryNotBefore = DateTime.Now.AddSeconds(60);
         _tray?.ShowBalloonTip(10000, Loc.T("Auto shutdown FAILED"), message + " " + Loc.T("Retrying in 60 s if the condition persists."), Forms.ToolTipIcon.Error);
@@ -1614,33 +1628,40 @@ public partial class App : System.Windows.Application, ISettingsHost
         _shutdown.Suppress(rules);
         foreach (var w in _extras)
             w.Rules.Suppress(w.Rules.SuppressActive().Union(_pending.Where(p => p.Card == w.Card.Id).Select(p => p.Rule)).ToList());
-        if (hadSomething)
-        {
-            PcShutdown.Log(_settings.LogFolder, "Pending shutdown cancelled by user: " + string.Join("; ", _pending.Select(p => p.Condition)));
-            AppLog.Info("shutdown", "cancelled", "Pending shutdown cancelled by user", ("conditions", string.Join("; ", _pending.Select(p => p.Condition))));
-        }
+        // The service first, before anything here that could wait: it may be seconds from shutting down.
+        StandDownService();
+        string conditions = string.Join("; ", _pending.Select(p => p.Condition));
         _pending = Array.Empty<PendingRule>();
         _notifiedPending.Clear();
         _deferredToService = false;
         _window?.ShowShutdownPending(null, 0);
         foreach (var win in _cardWidgets.Values) win.ShowShutdownPending(null, 0);
         _msiPsuWindow?.ShowShutdownPending(null, 0);
-        _countdown?.Close(); // raises Cancelled, which suppresses the triggering rule too
-        if (hadSomething || ServiceManager.IsInstalled()) StandDownService();
+        _cancellingAll = true; // the service was told above; Cancelled need not tell it again
+        try { _countdown?.Close(); } // raises Cancelled, which suppresses the triggering rule too
+        finally { _cancellingAll = false; }
         RefreshMenu();
+        // Logging last: what was cancelled is cancelled and shown as such before a file is waited for.
+        if (hadSomething)
+        {
+            PcShutdown.Log(_settings.LogFolder, "Pending shutdown cancelled by user: " + conditions);
+            PcShutdown.LogEventLater(() => AppLog.Info("shutdown", "cancelled", "Pending shutdown cancelled by user", ("conditions", conditions)));
+        }
     }
 
     /// <summary>
     /// The background service evaluates the same rules on its own and would still shut the PC down:
     /// tell it to pause its active rules, and call off anything already scheduled with shutdown /t N.
     /// </summary>
-    private static void StandDownService()
-    {
-        // Without the service nothing of ours is ever scheduled (the widget uses /t 0), so leave other shutdowns alone.
-        if (!ServiceManager.IsInstalled()) return;
-        ServiceSettings.RequestCancel();
-        System.Threading.Tasks.Task.Run(PcShutdown.Abort);
-    }
+    /// <remarks>
+    /// Never waits: the cancel flag, the question "is the service installed" and the abort run on
+    /// background threads (<see cref="ServiceStandDown"/>). Asked on this thread, a service controller
+    /// or a file that did not answer left the Cancel click unprocessed while the shutdown went ahead.
+    /// </remarks>
+    private static void StandDownService() =>
+        // Without the service nothing of ours is ever scheduled (the widget uses /t 0), so other shutdowns
+        // are left alone: whether it is installed is asked every time, in the background.
+        ServiceStandDown.Begin(ServiceManager.IsInstalled);
 
     public void TestShutdown()
     {

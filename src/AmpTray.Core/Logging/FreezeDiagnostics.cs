@@ -23,7 +23,9 @@ public enum FreezeEvent
     UiException, TaskException, FatalException,
     // Trace schema 2: the widget's reads of the service's files, and the trace's own threads.
     FpsRead, FpsOpen, FpsParse, FpsResult, FpsPublish, FeedOpen, FeedParse,
-    WriterStage, WriterSlow, PulseStage, PublishFallback
+    WriterStage, WriterSlow, PulseStage, PublishFallback,
+    // A shutdown cancelled in the widget: the two steps towards the service, and the shutdown log.
+    CancelFlag, CancelAbort, ShutdownLogSlow
 }
 
 public enum FreezeRole { Widget, Service }

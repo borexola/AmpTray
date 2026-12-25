@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using AmpTray.Device;
+using AmpTray.Logging;
 using AmpTray.Platform;
+using AmpTray.Service;
 
 namespace AmpTray;
 
@@ -237,18 +240,71 @@ public static class PcShutdown
 {
     public static string LogFile(string logFolder) => Path.Combine(logFolder, "shutdown_events.log");
 
-    public static void Log(string logFolder, string line)
+    /// <summary>
+    /// How long a caller waits for its line to reach the file. Ordinarily that takes a millisecond and
+    /// the line is on disk when <see cref="Log"/> returns, as it always was. When the folder does not
+    /// answer, the caller goes on after this long: never let logging stop a protective shutdown, or a
+    /// Cancel click.
+    /// </summary>
+    internal static readonly TimeSpan LogWait = TimeSpan.FromMilliseconds(300);
+    internal const int LogQueueLimit = 256;
+
+    private static readonly SerialWorker LogWriter = new("Shutdown log", LogQueueLimit);
+    private static readonly SerialWorker EventWriter = new("Shutdown events", LogQueueLimit);
+    /// <summary>Appends one line to the file in the folder; tests replace it to stand in for a folder that does not answer.</summary>
+    internal static Action<string, string> AppendLog = AppendLogLine;
+
+    private static void AppendLogLine(string logFolder, string text) => AppendLogLine(logFolder, text, null);
+
+    internal static void AppendLogLine(string logFolder, string text, Action? retrying)
     {
-        try
+        Directory.CreateDirectory(logFolder);
+        for (int attempt = 0; ; attempt++)
         {
-            Directory.CreateDirectory(logFolder);
-            File.AppendAllText(LogFile(logFolder), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {line}{Environment.NewLine}");
-        }
-        catch
-        {
-            // Never let logging stop a protective shutdown.
+            try
+            {
+                File.AppendAllText(LogFile(logFolder), text);
+                return;
+            }
+            catch (IOException) when (attempt < 3)
+            {
+                // On Windows a program that has the log open for reading (the Logs page, an editor)
+                // refuses the append for that moment. The line used to be lost; it is tried again.
+                retrying?.Invoke();
+                Thread.Sleep(20);
+            }
         }
     }
+
+    /// <summary>
+    /// Writes one line, stamped with the time of the call. The file is written by one background
+    /// thread, in the order of the calls. The caller waits for its line at most <see cref="LogWait"/>,
+    /// less whatever the line being written has taken already: a writer stuck for that long is not
+    /// waited for at all. Lines wait in a bounded queue behind a stuck writer and are written when it
+    /// comes back; beyond the bound, and when the process ends first, they are lost. Never throws.
+    /// </summary>
+    public static void Log(string logFolder, string line)
+    {
+        string text = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {line}{Environment.NewLine}";
+        if (!LogWriter.Post(() => AppendLog(logFolder, text), LogWait)) FreezeDiagnostics.Record(FreezeEvent.ShutdownLogSlow);
+    }
+
+    /// <summary>Waits until every line handed to <see cref="Log"/> is written, at most <paramref name="timeout"/>.</summary>
+    internal static bool FlushLog(TimeSpan timeout) => LogWriter.Idle(timeout);
+
+    /// <summary>
+    /// Runs <paramref name="write"/> (an entry for the general event log, about a shutdown) on a
+    /// background thread, in the order of the calls, without waiting for it: that log is written with
+    /// no bound of its own, and must hold up neither a Cancel click nor a shutdown. Capture what the
+    /// entry needs before calling.
+    /// </summary>
+    public static void LogEventLater(Action write) => EventWriter.Post(write, TimeSpan.Zero);
+
+    /// <summary>
+    /// Waits until every entry handed to <see cref="LogEventLater"/> is written, at most
+    /// <paramref name="timeout"/>: on an orderly exit, so that what was queued is not lost with the process.
+    /// </summary>
+    public static bool FlushEvents(TimeSpan timeout) => EventWriter.Idle(timeout);
 
     /// <summary>Cancels a shutdown that was scheduled with a delay but not yet carried out.</summary>
     public static void Abort() => PlatformServices.Current.AbortShutdown();
