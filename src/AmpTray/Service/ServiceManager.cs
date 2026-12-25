@@ -14,8 +14,22 @@ public static class ServiceManager
     private const string DisplayName = "AmpTray background monitor";
     private const string Description = "Keeps the AmpTray power-cable logging and auto-shutdown rules running from boot, before anyone signs in. Read-only towards the WireView device.";
 
-    private static DateTime _statusStamp;
-    private static bool _running;
+    // Asking the Service Control Manager can take as long as it likes: the widget's timers ask on a
+    // background thread and work with the last definite answer (see ServiceStatus for the rules).
+    private static readonly ServiceStatus Status = new(() => QueryRunning(Name));
+
+    /// <summary>
+    /// Raised after every definite answer and when what was known is dropped (install, removal). On a
+    /// background thread, or on the caller's after an install or removal; handlers must not block.
+    /// </summary>
+    public static event Action? StatusUpdated
+    {
+        add => Status.Updated += value;
+        remove => Status.Updated -= value;
+    }
+
+    /// <summary>The rule for who reads the PSU, on this status. One per widget, used on its UI thread.</summary>
+    public static PsuOwnership NewPsuOwnership() => new(Status);
 
     public static bool IsInstalled()
     {
@@ -31,18 +45,37 @@ public static class ServiceManager
         }
     }
 
-    public static bool IsRunning()
+    /// <summary>Asks now, on the caller's thread (Settings, on a click). May take as long as the system does.</summary>
+    public static bool IsRunning() => QueryRunning(Name) == true;
+
+    private const int ServiceDoesNotExist = 1060;
+
+    /// <summary>
+    /// True: running or starting. False: stopped, or no such service. Null: could not tell (the question
+    /// failed) or neither (stopping, pausing): then nobody may conclude that the service has let go of
+    /// the PSU, nor that it is there to act.
+    /// </summary>
+    internal static bool? QueryRunning(string name)
     {
         using var diagnostic = Logging.FreezeDiagnostics.Measure(Logging.FreezeEvent.ServiceQuery);
         try
         {
-            using var sc = new ServiceController(Name);
-            return sc.Status == ServiceControllerStatus.Running || sc.Status == ServiceControllerStatus.StartPending;
+            using var sc = new ServiceController(name);
+            return sc.Status switch
+            {
+                ServiceControllerStatus.Running or ServiceControllerStatus.StartPending => true,
+                ServiceControllerStatus.Stopped => false,
+                _ => null,
+            };
+        }
+        catch (InvalidOperationException ex) when (ex.InnerException is Win32Exception { NativeErrorCode: ServiceDoesNotExist })
+        {
+            return false;
         }
         catch (Exception ex)
         {
             Logging.FreezeDiagnostics.Error(Logging.FreezeEvent.ServiceQuery, ex);
-            return false;
+            return null;
         }
     }
 
@@ -61,15 +94,18 @@ public static class ServiceManager
     }
 
     /// <summary>IsRunning, re-checked at most every 10 s (called from the widget's sample loop).</summary>
-    public static bool IsRunningCached()
-    {
-        if ((DateTime.UtcNow - _statusStamp).TotalSeconds > 10)
-        {
-            _running = IsRunning();
-            _statusStamp = DateTime.UtcNow;
-        }
-        return _running;
-    }
+    /// <summary>
+    /// The last definite answer to "is the service running", without waiting for one; asked again in the
+    /// background when due. Null when there is none yet, or none newer than <paramref name="maxAge"/>.
+    /// </summary>
+    public static bool? RunningLastKnown(TimeSpan? maxAge = null) => Status.LastKnown(maxAge);
+
+    /// <summary>
+    /// For what is shown (the FPS slot's "no service" hint): the last definite answer, however old, and
+    /// "running" while there is none. Never blocks. Who reads the PSU is decided by
+    /// <see cref="PsuOwnership"/>, which asks for more than this.
+    /// </summary>
+    public static bool IsRunningCached() => Status.LastKnown() ?? true;
 
     /// <summary>Elevated entry point (AmpTray.exe /install-service). Returns a process exit code.</summary>
     public static int Install()
@@ -171,7 +207,10 @@ public static class ServiceManager
             using var p = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, switchArg) { UseShellExecute = true, Verb = "runas" });
             if (p == null) return false;
             p.WaitForExit(120_000);
-            _statusStamp = DateTime.MinValue; // force a fresh status read
+            // What was known about the service is void now, whatever the exit code says: only the system's
+            // answer to a question put from here on counts (a removal can report success with the service
+            // still stopping; an install with the service not started).
+            Status.Invalidate();
             return p.HasExited && p.ExitCode == 0;
         }
         catch (Win32Exception)

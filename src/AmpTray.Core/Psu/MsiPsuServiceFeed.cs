@@ -36,7 +36,7 @@ public sealed class MsiPsuServiceFeed
             };
             string tmp = FilePath + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(feed));
-            File.Move(tmp, FilePath, true);
+            PublishedFile.Replace(tmp, FilePath);
         }
         catch (Exception ex)
         {
@@ -45,14 +45,51 @@ public sealed class MsiPsuServiceFeed
         }
     }
 
-    public static MsiPsuState Read(MsiPsuSettings settings, ShutdownSettings shutdown, int pollMs, DateTime now)
+    /// <summary>A publication is about a kilobyte; more than this is not one.</summary>
+    internal const int MaxFileBytes = 256 * 1024;
+
+    /// <summary>
+    /// The file's content, or null when it is missing, unreadable or not a publication. This is the
+    /// part that can block for as long as the file system does: the widget calls it from a background
+    /// thread (<see cref="LatestValue{T}"/>) and judges the result with <see cref="Evaluate"/> on its own.
+    /// </summary>
+    public static MsiPsuServiceFeed? Load()
     {
         using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.FeedRead);
+        try
+        {
+            // Shared for deleting too: with that, the service can still replace the file while this
+            // handle is open (PublishedFile.Replace). A reader that shared for reading only cost the
+            // service that publication ("access denied" in a user's trace).
+            FileStream file;
+            using (FreezeDiagnostics.Measure(FreezeEvent.FeedOpen))
+                file = PublishedFile.OpenRead(FilePath);
+            using (file)
+            using (FreezeDiagnostics.Measure(FreezeEvent.FeedParse))
+                return file.Length > MaxFileBytes ? null : JsonSerializer.Deserialize<MsiPsuServiceFeed>(file);
+        }
+        catch (Exception ex)
+        {
+            FreezeDiagnostics.Error(FreezeEvent.FeedRead, ex);
+            return null;
+        }
+    }
+
+    /// <summary>Reads and judges in one call, on the caller's thread. Not for a UI thread.</summary>
+    public static MsiPsuState Read(MsiPsuSettings settings, ShutdownSettings shutdown, int pollMs, DateTime now) =>
+        settings.CanMonitor ? Evaluate(Load(), settings, shutdown, pollMs, now) : new(false, null, "");
+
+    /// <summary>
+    /// What a loaded publication means at <paramref name="now"/> for these settings. No I/O. Age is judged
+    /// here, each time it is shown, so a publication that stopped being refreshed (service gone, or the
+    /// read of it stuck) turns into "waiting" and then into no sample by itself.
+    /// </summary>
+    public static MsiPsuState Evaluate(MsiPsuServiceFeed? feed, MsiPsuSettings settings, ShutdownSettings shutdown, int pollMs, DateTime now)
+    {
         const string waiting = "Waiting for background PSU monitoring. Install the matching beta service and check Settings → Logs.";
         if (!settings.CanMonitor) return new(false, null, "");
         try
         {
-            var feed = JsonSerializer.Deserialize<MsiPsuServiceFeed>(File.ReadAllText(FilePath));
             if (feed == null || feed.Configuration != ConfigurationKey(settings, shutdown, pollMs)
                 || now < feed.Published || now - feed.Published > TimeSpan.FromSeconds(5))
             {

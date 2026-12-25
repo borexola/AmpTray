@@ -29,8 +29,7 @@ public static class Program
         if (Has(args, "/service"))
         {
             using var diagnostics = Logging.FreezeDiagnostics.Start(
-                System.IO.Path.Combine(ServiceSettings.Folder, Logging.FreezeDiagnostics.FileName),
-                Logging.FreezeRole.Service, UpdateChecker.Current);
+                ServiceSettings.Folder, Logging.FreezeRole.Service, UpdateChecker.Current);
             AppDomain.CurrentDomain.UnhandledException += (_, e) =>
                 Logging.FreezeDiagnostics.Fatal(e.ExceptionObject as Exception);
             ServiceBase.Run(new AmpTrayService());
@@ -50,8 +49,7 @@ public static class Program
         }
 
         using var trace = Logging.FreezeDiagnostics.Start(
-            System.IO.Path.Combine(ServiceSettings.Folder, Logging.FreezeDiagnostics.FileName),
-            Logging.FreezeRole.Widget, UpdateChecker.Current);
+            ServiceSettings.Folder, Logging.FreezeRole.Widget, UpdateChecker.Current);
         var app = new App();
         Logging.FreezeDiagnostics.AttachUi(action => app.Dispatcher.BeginInvoke(action,
             System.Windows.Threading.DispatcherPriority.Background));

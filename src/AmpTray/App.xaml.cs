@@ -273,8 +273,12 @@ public partial class App : System.Windows.Application, ISettingsHost
         if (_settings.CheckUpdates) _ = CheckForUpdatesAsync();
 
         // FPS comes from the background service's fps.json; show the foreground process, else the busiest one.
+        // The file is read on a thread of its own: this timer asks for a read and the result is shown
+        // when it arrives. Reading it here froze the whole widget for as long as the file system took.
+        var showFps = new UiPost(Dispatcher, UpdateFps);
+        _fpsReader.Updated += showFps.Post;
         _fpsTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(Math.Max(250, _settings.PollMs)) };
-        _fpsTimer.Tick += (_, _) => UpdateFps();
+        _fpsTimer.Tick += (_, _) => OnFpsTick();
         _fpsTimer.Start();
 
         // Startup allocations (XAML parsing, JIT, first samples) are done after a few seconds: hand the pages back.
@@ -364,18 +368,34 @@ public partial class App : System.Windows.Application, ISettingsHost
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out Native.RECT rect);
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
+    private readonly LatestValue<FpsSnapshot?> _fpsReader = new(FpsSnapshot.TryRead, "FPS snapshot");
     private FpsSnapshot? _lastFpsSnapshot;
     private DateTime _lastFpsSnapshotAt;
     private int _lastFpsPid;
     private DateTime _lastFpsPickAt;
 
+    private bool FpsWanted => _window != null && (_window.Shown || _msiPsuWindow?.Shown == true) && _settings.ShowFps;
+
+    private void OnFpsTick()
+    {
+        // Keeps the answer to "is the service running" fresh for whoever needs it next (the shutdown
+        // rules, the PSU card), so that an old answer can only mean the question itself is stuck.
+        ServiceManager.RunningLastKnown();
+        if (!FpsWanted) return;
+        // A read still running from an earlier tick (a slow or blocked file): show what there is,
+        // so that it goes to n/a as it ages instead of standing still.
+        if (!_fpsReader.Request()) UpdateFps();
+    }
+
     private void UpdateFps()
     {
         using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.UiFps);
-        if (_window == null || (!_window.Shown && _msiPsuWindow?.Shown != true) || !_settings.ShowFps) return;
+        if (!FpsWanted || _window == null) return;
 
-        // Keep the previous snapshot for a moment if this read failed (file being replaced by the service).
-        var snap = FpsSnapshot.TryRead();
+        // The latest snapshot the background reader got, judged for age here, when it is shown.
+        // Keep the previous one for a moment if a read failed (file being replaced by the service).
+        FpsSnapshot? snap = _fpsReader.TryGet(out var read, out _) ? read : null;
+        if (snap is { IsStale: true }) snap = null;
         if (snap != null) { _lastFpsSnapshot = snap; _lastFpsSnapshotAt = DateTime.UtcNow; }
         else if (_lastFpsSnapshot != null && (DateTime.UtcNow - _lastFpsSnapshotAt).TotalSeconds < 3) snap = _lastFpsSnapshot;
 
@@ -410,6 +430,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     }
 
     private DateTime _fpsDebugAt;
+    private int _fpsDebugWriting;
 
     /// <summary>When the counter shows n/a although the service reports presenters, note why (every 10 s) in fps_debug.log.</summary>
     private void FpsDebug(FpsSnapshot? snap, FpsEntry? pick)
@@ -421,11 +442,28 @@ public partial class App : System.Windows.Application, ISettingsHost
         {
             var fgWindow = GetForegroundWindow();
             GetWindowThreadProcessId(fgWindow, out uint fg);
-            string fgName;
-            try { using var p = System.Diagnostics.Process.GetProcessById((int)fg); fgName = p.ProcessName; } catch { fgName = "?"; }
             string top = string.Join(", ", snap.Processes.Take(4).Select(e => $"{e.Name}[{e.Pid}]:{e.Fps:0}"));
-            File.AppendAllText(Path.Combine(Settings.AppDataFolder, "fps_debug.log"),
-                $"{DateTime.Now:HH:mm:ss}  n/a  foreground={fgName}[{fg}] monitor='{_settings.Monitor}' snapshotAge={(DateTime.Now - snap.Timestamp).TotalSeconds:0.0}s top={top}{Environment.NewLine}");
+            string monitor = _settings.Monitor;
+            string when = DateTime.Now.ToString("HH:mm:ss");
+            string age = (DateTime.Now - snap.Timestamp).TotalSeconds.ToString("0.0");
+            // Looking up a process and appending to a file can both wait on the system: not on this thread.
+            // One note at a time; while one is stuck, later ones are dropped.
+            if (Interlocked.Exchange(ref _fpsDebugWriting, 1) != 0) return;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    string fgName;
+                    try { using var p = System.Diagnostics.Process.GetProcessById((int)fg); fgName = p.ProcessName; } catch { fgName = "?"; }
+                    File.AppendAllText(Path.Combine(Settings.AppDataFolder, "fps_debug.log"),
+                        $"{when}  n/a  foreground={fgName}[{fg}] monitor='{monitor}' snapshotAge={age}s top={top}{Environment.NewLine}");
+                }
+                catch
+                {
+                    // Diagnostics only.
+                }
+                finally { Volatile.Write(ref _fpsDebugWriting, 0); }
+            });
         }
         catch
         {
@@ -530,6 +568,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         _hotkey?.Dispose();
         CloseMsiPsu();
+        _fpsReader.Dispose();
         CloseOverlay();
         _poller?.Dispose();
         _gpu?.Dispose();
@@ -1485,7 +1524,11 @@ public partial class App : System.Windows.Application, ISettingsHost
         {
             // When the background service is running it issues the shutdown (it also covers the time
             // before sign-in); the widget keeps showing the banner and offers Cancel.
-            if (result.Triggered.Rule == ShutdownRule.Psu ? _psuFromService : ServiceManager.IsRunningCached())
+            // Only an answer that says "running" and is recent hands it over. Before the first answer, or
+            // with the question itself stuck for half a minute, the widget acts: a second shutdown
+            // request is harmless, a missed one is not.
+            if (result.Triggered.Rule == ShutdownRule.Psu ? _psuFromService
+                : ServiceManager.RunningLastKnown(TimeSpan.FromSeconds(30)) == true)
             {
                 if (!_deferredToService)
                 {

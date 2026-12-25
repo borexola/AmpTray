@@ -22,21 +22,45 @@ public partial class App : IMsiPsuSettingsHost
     private DispatcherTimer? _psuTimer;
     private bool _psuCanRun, _psuFromService;
     private MsiPsuState _psuServiceState = new(false, null, "");
-    internal static Func<bool> PsuServiceRunning { get; set; } = ServiceManager.IsRunningCached;
+    // The service's publication is read on a thread of its own; this thread only judges and shows it.
+    private readonly LatestValue<MsiPsuServiceFeed?> _psuFeedReader = new(MsiPsuServiceFeed.Load, "PSU feed");
+    private UiPost? _psuFeedArrived, _psuServiceAnswered;
+    private readonly PsuOwnership _psuOwner = ServiceManager.NewPsuOwnership();
+    /// <summary>Test rigs only: stands in for the rule of who reads the PSU (true: the service).</summary>
+    internal static Func<bool>? PsuServiceRunning { get; set; }
 
     public IReadOnlyList<MsiPsuDevice> DiscoverMsiPsus() =>
         (_msiPsuAccess ??= MsiPsuAccessFactory()).Discover();
     public MsiPsuState MsiPsuState => !_psuCanRun ? new(false, null, "")
         : _psuFromService ? _psuServiceState : _msiPsuMonitor?.State ?? new(false, null, "");
 
-    private void RefreshPsuMonitoring()
+    /// <summary>
+    /// Who reads the PSU, and what it says now. <paramref name="tick"/>: called by the timer, which
+    /// asks for a fresh read of the service's publication and leaves showing it to its arrival
+    /// (<see cref="ShowPsuFeed"/>, a moment later). Otherwise, and when a read is still running from an
+    /// earlier tick (a slow or blocked file), what there is is judged at once, so that settings that
+    /// changed take effect now and an unrefreshed publication ages into "waiting".
+    /// </summary>
+    private void RefreshPsuMonitoring(bool tick = false)
     {
         if (!_psuCanRun) return;
         using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.UiPsu);
-        _psuFromService = PsuServiceRunning();
+        // The widget opens the PSU only on the system's word, newer than its wish to, that no service
+        // is there; until then, and whenever that is not known, the device is the service's.
+        _psuFromService = PsuServiceRunning?.Invoke() ?? _psuOwner.ServiceReads(_settings.MsiPsu.DeviceId ?? "");
         _msiPsuMonitor?.Configure(_psuFromService ? new() : _settings.MsiPsu, _settings.PollMs);
+        if (_psuFromService && _psuFeedReader.Request() && tick) return;
+        ShowPsuFeed();
+    }
+
+    private void ShowPsuFeed()
+    {
+        if (!_psuCanRun) return;
         if (_psuFromService)
-            _psuServiceState = MsiPsuServiceFeed.Read(_settings.MsiPsu, _settings.Shutdown, _settings.PollMs, DateTime.Now);
+        {
+            _psuFeedReader.TryGet(out var feed, out _);
+            _psuServiceState = MsiPsuServiceFeed.Evaluate(feed, _settings.MsiPsu, _settings.Shutdown, _settings.PollMs, DateTime.Now);
+        }
         UpdatePsuProtection();
     }
 
@@ -65,6 +89,7 @@ public partial class App : IMsiPsuSettingsHost
         if (!options.CanMonitor || !present)
         {
             _psuCanRun = false;
+            _psuOwner.Release();
             _psuTimer?.Stop();
             // Keep an accepted preference across temporary disconnection, but no worker/panel on a
             // PC where the selected PSU is absent. Discovery never opens a device.
@@ -95,7 +120,15 @@ public partial class App : IMsiPsuSettingsHost
         if (_psuTimer == null)
         {
             _psuTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-            _psuTimer.Tick += (_, _) => RefreshPsuMonitoring();
+            _psuTimer.Tick += (_, _) => RefreshPsuMonitoring(tick: true);
+            // Read current state when it arrives: a publication that comes in after the service stopped
+            // being the reader, or after the PSU was switched off, changes nothing.
+            _psuFeedArrived = new UiPost(Dispatcher, () => { if (_psuFromService) ShowPsuFeed(); });
+            _psuFeedReader.Updated += _psuFeedArrived.Post;
+            // An answer to "is the service running" decides who reads the PSU: act on it when it
+            // arrives, not a timer tick later.
+            _psuServiceAnswered = new UiPost(Dispatcher, () => RefreshPsuMonitoring());
+            ServiceManager.StatusUpdated += _psuServiceAnswered.Post;
         }
         RefreshPsuMonitoring();
         _psuTimer.Start();
@@ -209,6 +242,8 @@ public partial class App : IMsiPsuSettingsHost
     private void CloseMsiPsu()
     {
         _psuTimer?.Stop();
+        if (_psuServiceAnswered != null) ServiceManager.StatusUpdated -= _psuServiceAnswered.Post;
+        _psuFeedReader.Dispose();
         _psuMenu?.Dispose();
         _psuMenu = null;
         _msiPsuMonitor?.Dispose();

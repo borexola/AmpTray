@@ -44,24 +44,28 @@ the tray falls back to the next connected WireView.
 
 ### Temporary Windows freeze diagnostics
 
-This investigation build automatically writes **`%ProgramData%\AmpTray\freeze-diagnostics.txt`**
-while the Windows widget or its matching background service runs. Press **Win+R**, paste that path,
-and press Enter to open it. After reproducing the OCCT freeze, copy this file before doing further
-testing; it contains both widget and service records. No separate logging switch is needed.
+This investigation build automatically writes two files in **`%ProgramData%\AmpTray`** while it
+runs: **`freeze-diagnostics-widget.txt`** (the Windows widget) and
+**`freeze-diagnostics-service.txt`** (its matching background service). Press **Win+R**, paste
+`%ProgramData%\AmpTray` and press Enter to open the folder. After reproducing the OCCT freeze, copy
+**both files** before doing further testing. No separate logging switch is needed. The single
+`freeze-diagnostics.txt` of earlier investigation builds is removed when this build starts.
 
-The single plain-text file is capped at **5,000,000 bytes (5 MB)** across both processes. Older
-entries are discarded to retain recent activity; there are no rotated backups. It persists across
-restarts. Background writing uses bounded queues, so slow storage does not block polling or the UI.
-An unavailable/full/locked destination can lose entries; recovery and dropped-record counts are
-recorded when writing resumes. Abrupt termination can lose the last buffered entries.
+Each plain-text file is capped at **2,500,000 bytes**, so the two together never exceed
+**5,000,000 bytes (5 MB)**. Older entries are discarded to retain recent activity; there are no
+rotated backups. They persist across restarts. Background writing uses bounded queues, so slow
+storage does not block polling or the UI. An unavailable/full/locked destination can lose entries;
+recovery and dropped-record counts are recorded when writing resumes, together with which file
+operation was slow or failed. Abrupt termination can lose the last buffered entries.
 
 The trace contains UTC timestamps, app version, operation durations, UI heartbeat delays,
-PSU polling/transport and service-feed outcomes, GPU polling outcomes, memory-cleanup stages,
+PSU polling/transport and service-feed outcomes, the steps and outcomes of reading the FPS and
+PSU files (durations, ages and counts only), GPU polling outcomes, memory-cleanup stages,
 process resource counters, and fixed exception categories with numeric error codes.
 It contains **no usernames, computer names, file paths, device identifiers/serials, GPU names,
 other process names, command lines, settings dumps, sensor readings, raw device packets,
 exception messages or stack traces**. Nothing is uploaded automatically.
-Share this **diagnostic `.txt` file**, rather than the existing general-purpose logs.
+Share these **two diagnostic `.txt` files**, rather than the existing general-purpose logs.
 
 For developers: `kind=begin/end/active` records identify operations by process-local `op`;
 `end` and `active` have elapsed milliseconds in `a`. An outstanding `UiProbe` has `b=0`

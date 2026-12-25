@@ -147,5 +147,53 @@ public class FpsSnapshotTests : IDisposable
     {
         File.WriteAllText(FpsSnapshot.FilePath, "{");
         Assert.Null(FpsSnapshot.TryRead());
+        // A fresh, valid snapshot reads; the same one in a file far too large to be a snapshot does not.
+        string fresh = System.Text.Json.JsonSerializer.Serialize(
+            new FpsSnapshot { Timestamp = DateTime.Now, Processes = new List<FpsEntry> { new(1, "game", 60) } });
+        File.WriteAllText(FpsSnapshot.FilePath, new string(' ', 1000) + fresh);
+        Assert.NotNull(FpsSnapshot.TryRead());
+        File.WriteAllText(FpsSnapshot.FilePath, new string(' ', FpsSnapshot.MaxFileBytes) + fresh);
+        Assert.Null(FpsSnapshot.TryRead());
+        File.WriteAllText(FpsSnapshot.FilePath, "null");
+        Assert.Null(FpsSnapshot.TryRead());
+    }
+
+    [Fact]
+    public void A_missing_file_or_folder_is_nothing_at_once_without_the_retries()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < 200; i++) Assert.Null(FpsSnapshot.TryRead());
+        ServiceSettings.FolderOverride = Path.Combine(_dir.Path, "no-such-folder");
+        for (int i = 0; i < 200; i++) Assert.Null(FpsSnapshot.TryRead());
+        // Three retries of 15 ms each would make this 18 s.
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), clock.Elapsed.ToString());
+    }
+
+    [Fact]
+    public void The_service_can_replace_the_snapshot_while_the_widget_has_it_open()
+    {
+        new FpsSnapshot { Timestamp = DateTime.Now, Processes = new List<FpsEntry> { new(1, "old", 30) } }.TrySave();
+        using (PublishedFile.OpenRead(FpsSnapshot.FilePath)) // the way the widget's reader opens it
+        {
+            new FpsSnapshot { Timestamp = DateTime.Now, Processes = new List<FpsEntry> { new(2, "new", 60) } }.TrySave();
+            Assert.Equal("new", Assert.Single(FpsSnapshot.TryRead()!.Processes).Name);
+        }
+        Assert.False(File.Exists(FpsSnapshot.FilePath + ".tmp"));
+        new FpsSnapshot { Timestamp = DateTime.Now, Processes = new List<FpsEntry> { new(3, "next", 90) } }.TrySave();
+        Assert.Equal("next", Assert.Single(FpsSnapshot.TryRead()!.Processes).Name);
+    }
+
+    [Fact]
+    public void A_snapshot_read_earlier_is_stale_when_it_is_shown_later()
+    {
+        // The widget's background reader hands over what it read; the widget judges its age when it
+        // shows it, so a reader that is stuck cannot keep an old rate on screen.
+        var snapshot = new FpsSnapshot { Timestamp = DateTime.Now.AddSeconds(-2.5), Processes = new List<FpsEntry> { new(1, "game", 60) } };
+        snapshot.TrySave();
+        var read = FpsSnapshot.TryRead();
+        Assert.NotNull(read);
+        Assert.False(read!.IsStale);
+        System.Threading.Thread.Sleep(700);
+        Assert.True(read.IsStale);
     }
 }

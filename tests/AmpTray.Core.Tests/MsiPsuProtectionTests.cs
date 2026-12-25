@@ -212,6 +212,83 @@ public sealed class MsiPsuProtectionTests
     }
 
     [Fact]
+    public void ServiceFeedIsLoadedOnceAndJudgedAgainEachTimeItIsShown()
+    {
+        using var dir = new TempDir();
+        ServiceSettings.FolderOverride = dir.Path;
+        try
+        {
+            var settings = Options();
+            var cfg = new ServiceSettings { MsiPsu = settings.ForService() };
+            Assert.Null(MsiPsuServiceFeed.Load()); // no publication yet
+            Assert.Null(MsiPsuServiceFeed.Evaluate(null, settings, cfg.Shutdown, cfg.PollMs, DateTime.Now).Sample);
+            Assert.True(MsiPsuServiceFeed.Evaluate(null, settings, cfg.Shutdown, cfg.PollMs, DateTime.Now).Enabled);
+
+            var now = DateTime.Now;
+            MsiPsuServiceFeed.Publish(new(true, Sample(now), ""), cfg);
+            var loaded = MsiPsuServiceFeed.Load();
+            Assert.NotNull(loaded);
+            // The widget's background reader loaded this; the file is not touched again below.
+            File.Delete(MsiPsuServiceFeed.FilePath);
+            Assert.Equal(5, MsiPsuServiceFeed.Evaluate(loaded, settings, cfg.Shutdown, cfg.PollMs, now.AddSeconds(1)).Sample!.Connector1DeltaA);
+            // A reader that is stuck leaves the widget with this same publication: it must expire by itself.
+            var expired = MsiPsuServiceFeed.Evaluate(loaded, settings, cfg.Shutdown, cfg.PollMs, now.AddSeconds(6));
+            Assert.Null(expired.Sample);
+            Assert.True(expired.Enabled);
+            Assert.StartsWith("Waiting for background PSU monitoring", expired.Status);
+            // Settings changed since it was loaded: not this configuration's readings.
+            settings.ShutdownRules[0].Value++;
+            Assert.Null(MsiPsuServiceFeed.Evaluate(loaded, settings, cfg.Shutdown, cfg.PollMs, now.AddSeconds(1)).Sample);
+            // Monitoring switched off: nothing, whatever was loaded.
+            Assert.False(MsiPsuServiceFeed.Evaluate(loaded, new MsiPsuSettings(), cfg.Shutdown, cfg.PollMs, now).Enabled);
+
+            File.WriteAllText(MsiPsuServiceFeed.FilePath, new string(' ', 1000) + "{}");
+            Assert.NotNull(MsiPsuServiceFeed.Load());
+            File.WriteAllText(MsiPsuServiceFeed.FilePath, new string(' ', MsiPsuServiceFeed.MaxFileBytes) + "{}");
+            Assert.Null(MsiPsuServiceFeed.Load()); // far too large to be a publication
+            File.WriteAllText(MsiPsuServiceFeed.FilePath, "{");
+            Assert.Null(MsiPsuServiceFeed.Load());
+        }
+        finally { ServiceSettings.FolderOverride = null; }
+    }
+
+    [Fact]
+    public void ServiceCanReplaceTheFeedWhileTheWidgetHasItOpen()
+    {
+        using var dir = new TempDir();
+        ServiceSettings.FolderOverride = dir.Path;
+        try
+        {
+            var settings = Options();
+            var cfg = new ServiceSettings { MsiPsu = settings.ForService() };
+            MsiPsuServiceFeed.Publish(new(true, null, "first"), cfg);
+            // On Windows a plain move over an open file is refused whatever the reader shares; the
+            // publisher then replaces it, which a reader sharing for delete allows.
+            using (var held = PublishedFile.OpenRead(MsiPsuServiceFeed.FilePath)) // the way Load opens it
+            {
+                MsiPsuServiceFeed.Publish(new(true, null, "second"), cfg);
+                Assert.Equal("second", MsiPsuServiceFeed.Load()!.Status);
+                // The handle opened before still reads the publication it was opened on, whole.
+                Assert.Equal("first", System.Text.Json.JsonSerializer.Deserialize<MsiPsuServiceFeed>(held)!.Status);
+            }
+            Assert.False(File.Exists(MsiPsuServiceFeed.FilePath + ".tmp"));
+            MsiPsuServiceFeed.Publish(new(true, null, "third"), cfg);
+            Assert.Equal("third", MsiPsuServiceFeed.Load()!.Status);
+
+            // A reader that shares for reading only (the widget's old one) still costs a publication
+            // on Windows. That must stay a lost publication, never an exception in the service.
+            using (new FileStream(MsiPsuServiceFeed.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                MsiPsuServiceFeed.Publish(new(true, null, "fourth"), cfg);
+                Assert.Equal(OperatingSystem.IsWindows() ? "third" : "fourth", MsiPsuServiceFeed.Load()!.Status);
+            }
+            MsiPsuServiceFeed.Publish(new(true, null, "fifth"), cfg);
+            Assert.Equal("fifth", MsiPsuServiceFeed.Load()!.Status);
+        }
+        finally { ServiceSettings.FolderOverride = null; }
+    }
+
+    [Fact]
     public async Task BackgroundReaderNeedsNewConsentAndStopsWithoutAnyUi()
     {
         using var dir = new TempDir();

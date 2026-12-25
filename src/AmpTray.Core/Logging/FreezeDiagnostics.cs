@@ -20,25 +20,37 @@ public enum FreezeEvent
     PsuMutex, PsuFlush, PsuWrite, PsuReport, PsuDecode,
     FeedRead, FeedPublish, FeedResult, GpuOpen, GpuRead, GpuResult,
     Trim, CollectFirst, Finalizers, CollectSecond, WorkingSet,
-    UiException, TaskException, FatalException
+    UiException, TaskException, FatalException,
+    // Trace schema 2: the widget's reads of the service's files, and the trace's own threads.
+    FpsRead, FpsOpen, FpsParse, FpsResult, FpsPublish, FeedOpen, FeedParse,
+    WriterStage, WriterSlow, PulseStage, PublishFallback
 }
 
 public enum FreezeRole { Widget, Service }
 
 /// <summary>
 /// Temporary, privacy-allowlisted investigation trace. Callers enqueue numeric records only.
-/// One background thread owns all file I/O and probes the UI even when its dispatcher is stuck.
-/// Both Windows processes append to one file; it never exceeds 5,000,000 bytes, including rollover.
+/// One background thread owns all file I/O; a second one takes the pulse and probes the UI, so
+/// neither a stuck dispatcher nor a stuck file stops the other from being reported.
+/// Each Windows process has its own file (a writer stuck with a shared file open once cost the
+/// other process its records); each stays under 2,500,000 bytes, 5,000,000 together, rollover included.
 /// </summary>
 public static class FreezeDiagnostics
 {
-    public const string FileName = "freeze-diagnostics.txt";
-    public const int MaxBytes = 5_000_000;
+    /// <summary>The single file both processes shared in trace schema 1. Removed when a schema 2 writer starts.</summary>
+    public const string LegacyFileName = "freeze-diagnostics.txt";
+    public const int MaxBytes = 2_500_000;
+    private const int KeepBytes = 1_750_000;
     private static Session? _current;
 
-    public static IDisposable Start(string path, FreezeRole role, Version version)
+    public static string FileNameFor(FreezeRole role) =>
+        role == FreezeRole.Service ? "freeze-diagnostics-service.txt" : "freeze-diagnostics-widget.txt";
+
+    /// <summary>Starts this process's trace in the given folder.</summary>
+    public static IDisposable Start(string folder, FreezeRole role, Version version)
     {
-        var session = new Session(path, role, version);
+        var session = new Session(Path.Combine(folder, FileNameFor(role)), role, version,
+            Path.Combine(folder, LegacyFileName));
         var old = Interlocked.Exchange(ref _current, session);
         old?.Dispose();
         session.Start();
@@ -96,26 +108,43 @@ public static class FreezeDiagnostics
     {
         private const int QueueLimit = 2048;
         private readonly string _path;
+        private readonly string? _legacy;
         private readonly FreezeRole _role;
         private readonly ConcurrentQueue<string> _queue = new();
         private readonly ConcurrentQueue<string> _errors = new();
         private readonly ConcurrentDictionary<long, Operation> _active = new();
-        private readonly Thread _writer;
+        private readonly Thread _writer, _pulse;
+        private readonly ManualResetEventSlim _stop = new(false);
         private readonly long _start = Stopwatch.GetTimestamp();
         private int _queued, _errorCount, _activeCount, _stopping;
         private long _dropped, _nextId, _uiPending, _storageFailures;
+        // Each of the two threads publishes what it is doing, and the other one reports it when it
+        // takes too long. Stage and start are one object, so the reader never pairs one stage's
+        // number with another's start.
+        private sealed record Mark(int Stage, long Since);
+        private static readonly Mark Idle = new(0, 0);
+        private Mark _writerMark = Idle, _pulseMark = Idle;
+        private int _beforeClose, _failureStage, _failureCode;
         private Action<Action>? _post;
+        /// <summary>The file append; tests replace it to stand in for a file system that does not answer.</summary>
+        internal Action<string, string, Action<int>?> Append = AppendBounded;
 
-        internal Session(string path, FreezeRole role, Version version)
+        internal Session(string path, FreezeRole role, Version version, string? legacy = null)
         {
             _path = path;
+            _legacy = legacy;
             _role = role == FreezeRole.Service ? role : FreezeRole.Widget;
             _writer = new Thread(WriteLoop) { IsBackground = true, Name = "Freeze diagnostics" };
+            _pulse = new Thread(PulseLoop) { IsBackground = true, Name = "Freeze diagnostics pulse" };
             Record(FreezeEvent.Started, version.Major, version.Minor, version.Build);
-            Record(FreezeEvent.BuildRevision, version.Revision, 1); // b = trace schema version
+            Record(FreezeEvent.BuildRevision, version.Revision, 2); // b = trace schema version
         }
 
-        internal void Start() => _writer.Start();
+        internal void Start()
+        {
+            _writer.Start();
+            _pulse.Start();
+        }
         internal void AttachUi(Action<Action> post) => Volatile.Write(ref _post, post);
 
         internal void Record(FreezeEvent code, long a = 0, long b = 0, long c = 0) =>
@@ -176,10 +205,39 @@ public static class FreezeDiagnostics
 
         private static long Age(long stamp) => (long)Stopwatch.GetElapsedTime(stamp).TotalMilliseconds;
 
+        // Pulse stages: 1 counters, 2 operations in flight, 3 UI probe, 4 process figures.
+        // Writer stages: 1 folder, 2 open, 3 rollover, 4 write, 5 flush, 6 close, 7 old shared file,
+        // 8 close after one of 3-5 failed.
+        private void PulseLoop()
+        {
+            while (!_stop.Wait(2000))
+            {
+                try { Pulse(); }
+                catch { /* the pulse must outlive anything it measures */ }
+                EnterPulse(0);
+            }
+        }
+
+        private void EnterPulse(int stage) =>
+            Volatile.Write(ref _pulseMark, stage == 0 ? Idle : new Mark(stage, Stopwatch.GetTimestamp()));
+
         private void Pulse()
         {
+            EnterPulse(1);
             Record(FreezeEvent.Heartbeat, GC.GetTotalMemory(false), ThreadPool.PendingWorkItemCount,
                 GC.CollectionCount(2));
+            EnterPulse(2);
+            foreach (var (id, operation) in _active)
+                if (Age(operation.Started) >= 2000)
+                    Enqueue(Format(operation.Code, "active", id, Age(operation.Started), 0, 0));
+            // The writer, stuck in one file call: which call, and for how long so far.
+            Mark writing = Volatile.Read(ref _writerMark);
+            if (writing.Stage != 0 && Age(writing.Since) >= 2000)
+                Enqueue(Format(FreezeEvent.WriterStage, "active", 0, Age(writing.Since), writing.Stage, 0));
+            EnterPulse(3);
+            ProbeUi();
+            // Last: reading the process's own figures enumerates system state and may itself be slow.
+            EnterPulse(4);
             try
             {
                 using var process = Process.GetCurrentProcess();
@@ -187,9 +245,10 @@ public static class FreezeDiagnostics
                     process.WorkingSet64, process.Threads.Count);
             }
             catch (Exception ex) { ErrorLocal(FreezeEvent.Resources, ex); }
-            foreach (var (id, operation) in _active)
-                if (Age(operation.Started) >= 2000)
-                    Enqueue(Format(operation.Code, "active", id, Age(operation.Started), 0, 0));
+        }
+
+        private void ProbeUi()
+        {
             var post = Volatile.Read(ref _post);
             if (post == null) return;
             long pending = Volatile.Read(ref _uiPending);
@@ -215,6 +274,16 @@ public static class FreezeDiagnostics
             }
         }
 
+        /// <summary>The writer moves to another file call (0 = none). A call that took long is recorded once it returns.</summary>
+        private void EnterWriter(int stage)
+        {
+            Mark previous = Volatile.Read(ref _writerMark);
+            if (stage == 8) _beforeClose = previous.Stage; // a failed call is closed before its exception arrives
+            Volatile.Write(ref _writerMark, stage == 0 ? Idle : new Mark(stage, Stopwatch.GetTimestamp()));
+            if (previous.Stage != 0 && Age(previous.Since) >= 250)
+                Record(FreezeEvent.WriterSlow, Age(previous.Since), previous.Stage);
+        }
+
         internal void ErrorLocal(FreezeEvent code, Exception? ex, int depth = 0)
         {
             if (Volatile.Read(ref _stopping) != 0) return;
@@ -230,16 +299,29 @@ public static class FreezeDiagnostics
 
         private void WriteLoop()
         {
-            long lastPulse = Stopwatch.GetTimestamp();
+            // Schema 1 left one file shared by both processes: an old copy would be mistaken for a new
+            // trace, and it counts against the 5,000,000 bytes. Tried again for a while if it is in use.
+            bool legacyLeft = _legacy != null && !RemoveLegacy();
+            int legacyTries = 1;
+            long legacyTried = Stopwatch.GetTimestamp();
+            long pulseReported = Stopwatch.GetTimestamp();
             string? pending = null;
             while (true)
             {
                 try
                 {
-                    if (Volatile.Read(ref _stopping) == 0 && Age(lastPulse) >= 2000)
+                    if (legacyLeft && legacyTries < 40 && Age(legacyTried) >= 30_000)
                     {
-                        Pulse();
-                        lastPulse = Stopwatch.GetTimestamp();
+                        legacyLeft = !RemoveLegacy();
+                        legacyTries++;
+                        legacyTried = Stopwatch.GetTimestamp();
+                    }
+                    // The pulse thread, stuck in one stage: say so from here, every two seconds.
+                    Mark pulsing = Volatile.Read(ref _pulseMark);
+                    if (pulsing.Stage != 0 && Age(pulsing.Since) >= 2000 && Age(pulseReported) >= 2000)
+                    {
+                        Enqueue(Format(FreezeEvent.PulseStage, "active", 0, Age(pulsing.Since), pulsing.Stage, 0));
+                        pulseReported = Stopwatch.GetTimestamp();
                     }
                     if (pending == null)
                     {
@@ -260,17 +342,25 @@ public static class FreezeDiagnostics
                     }
                     if (pending != null)
                     {
-                        AppendBounded(_path, pending);
+                        Append(_path, pending, EnterWriter);
+                        EnterWriter(0);
                         pending = null;
                         long failed = Interlocked.Exchange(ref _storageFailures, 0);
                         // Health records bypass the full producer queue, so recovery/loss stays visible.
-                        if (failed != 0) pending = Format(FreezeEvent.StorageRetry, "event", 0, failed, 0, 0);
+                        // b and c: the last failure's HResult and the file call it happened in.
+                        if (failed != 0)
+                            pending = Format(FreezeEvent.StorageRetry, "event", 0, failed,
+                                Volatile.Read(ref _failureCode), Volatile.Read(ref _failureStage));
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
                     // Disk contention/full/unavailable: retry this bounded batch on the writer only.
-                    // Never recursively log arbitrary filesystem exception text.
+                    // Never recursively log arbitrary filesystem exception text: the code and the call only.
+                    int at = Volatile.Read(ref _writerMark).Stage;
+                    Volatile.Write(ref _failureCode, ex.HResult);
+                    Volatile.Write(ref _failureStage, at == 8 ? _beforeClose : at);
+                    EnterWriter(0);
                     Interlocked.Increment(ref _storageFailures);
                 }
                 if (Volatile.Read(ref _stopping) != 0)
@@ -282,39 +372,70 @@ public static class FreezeDiagnostics
             }
         }
 
+        /// <summary>True when the old shared file is gone.</summary>
+        private bool RemoveLegacy()
+        {
+            EnterWriter(7);
+            try
+            {
+                File.Delete(_legacy!); // no error when it is not there
+                return true;
+            }
+            catch { return false; } // in use (an old build still running) or not ours to delete
+            finally { EnterWriter(0); }
+        }
+
         public void Dispose()
         {
             if (Volatile.Read(ref _stopping) != 0) return;
             Record(FreezeEvent.Stopped);
             Interlocked.Exchange(ref _stopping, 1);
+            _stop.Set();
             Interlocked.CompareExchange(ref _current, null, this);
             if (_writer.IsAlive && Thread.CurrentThread != _writer) _writer.Join(750);
             // No UI thread waits indefinitely for disk I/O. Thread is background if a device stalls.
         }
     }
 
-    internal static void AppendBounded(string path, string text)
+    /// <summary><paramref name="stage"/> is told which file call comes next (the writer stages), so a stuck one can be named.</summary>
+    internal static void AppendBounded(string path, string text, Action<int>? stage = null)
     {
         byte[] bytes = Encoding.ASCII.GetBytes(text);
         if (bytes.Length > MaxBytes) throw new ArgumentOutOfRangeException(nameof(text));
+        stage?.Invoke(1);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        // A competing process fails this open and retries asynchronously. Readers may copy the file.
-        // No lock held by the UI or the monitor; no rotating backups or temporary file.
-        using var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
-        if (file.Length + bytes.Length > MaxBytes)
+        // A second copy of the same process fails this open and retries asynchronously. Readers may
+        // copy the file. No lock held by the UI or the monitor; no rotating backups or temporary file.
+        stage?.Invoke(2);
+        var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+        bool failed = true;
+        try
         {
-            int keep = (int)Math.Min(file.Length, 3_500_000);
-            var tail = new byte[keep];
-            file.Position = file.Length - keep;
-            file.ReadExactly(tail);
-            int first = Array.IndexOf(tail, (byte)'\n') + 1;
-            if (first == 0) first = keep;
-            file.SetLength(0); // truncate BEFORE writing: no transient growth above the cap
-            file.Position = 0;
-            file.Write(tail.AsSpan(first));
+            stage?.Invoke(3);
+            if (file.Length + bytes.Length > MaxBytes)
+            {
+                // Whatever the size of this batch, old and new together stay under the cap.
+                int keep = (int)Math.Min(file.Length, Math.Min(KeepBytes, MaxBytes - bytes.Length));
+                var tail = new byte[keep];
+                file.Position = file.Length - keep;
+                file.ReadExactly(tail);
+                int first = Array.IndexOf(tail, (byte)'\n') + 1;
+                if (first == 0) first = keep;
+                file.SetLength(0); // truncate BEFORE writing: no transient growth above the cap
+                file.Position = 0;
+                file.Write(tail.AsSpan(first));
+            }
+            stage?.Invoke(4);
+            file.Position = file.Length;
+            file.Write(bytes);
+            stage?.Invoke(5);
+            file.Flush();
+            failed = false;
         }
-        file.Position = file.Length;
-        file.Write(bytes);
-        file.Flush();
+        finally
+        {
+            stage?.Invoke(failed ? 8 : 6);
+            file.Dispose();
+        }
     }
 }
