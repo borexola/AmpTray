@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory(prefix="amptray-fps-") as temporary:
             process.kill()
             process.wait(3)
 
-    endpoint = str(root / "amptray-fps.sock")
+    endpoint = "\0" + str(root / "amptray-fps.sock")
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
         receiver.bind(endpoint)
         receiver.settimeout(15)
@@ -98,8 +98,7 @@ with tempfile.TemporaryDirectory(prefix="amptray-fps-") as temporary:
                 pass
         finally:
             stop(game)
-    # Missing receiver must not block presentation, even after the socket was removed.
-    os.unlink(endpoint)
+    # Abstract addresses vanish when closed; a missing receiver must not block presentation.
     env.pop("AMPTRAY_FPS_DISABLE")
     game = subprocess.Popen(command + ["--c", "120"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:

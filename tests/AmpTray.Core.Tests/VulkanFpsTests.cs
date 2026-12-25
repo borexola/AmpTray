@@ -87,6 +87,14 @@ public sealed class VulkanFpsTests
         finally { Directory.Delete(dir, recursive: true); }
     }
 
+    [Theory]
+    [InlineData("/run/user/1000", "/run/user/1000/amptray-fps.sock")]
+    [InlineData("/run/user/1000/", "/run/user/1000/amptray-fps.sock")]
+    [InlineData("/run/user/1000//", "/run/user/1000/amptray-fps.sock")]
+    [InlineData("/", "/amptray-fps.sock")]
+    public void Endpoint_is_an_abstract_name_spelled_as_the_layer_spells_it(string runtime, string afterNul) =>
+        Assert.Equal("\0" + afterNul, VulkanFpsSource.EndpointName(runtime));
+
     [Fact]
     public void Real_socket_receives_samples_rejects_second_receiver_and_cleans_up()
     {
@@ -98,16 +106,20 @@ public sealed class VulkanFpsTests
             using (var source = new VulkanFpsSource(dir, _ => "test game"))
             {
                 Assert.Throws<IOException>(() => new VulkanFpsSource(dir));
+                Assert.False(File.Exists(Path.Combine(dir, "amptray-fps.sock")));
+                // No filesystem socket: a container can hide or replace the runtime directory.
+                Directory.Delete(dir);
                 using var sender = new Socket(AddressFamily.Unix, SocketType.Dgram, ProtocolType.Unspecified);
                 sender.SendTo(Encoding.ASCII.GetBytes("ATFPS1 999999 1 1 30 500000000"),
-                    new UnixDomainSocketEndPoint(Path.Combine(dir, "amptray-fps.sock")));
+                    new UnixDomainSocketEndPoint("\0" + Path.Combine(dir, "amptray-fps.sock")));
                 Assert.True(SpinWait.SpinUntil(() => source.Snapshot().Count == 1, 3000));
                 Assert.Equal(60, Assert.Single(source.Snapshot()).Fps);
                 Assert.Equal(Environment.ProcessId, Assert.Single(source.Snapshot()).Pid); // kernel credentials, not the packet's PID
             }
             Assert.False(File.Exists(Path.Combine(dir, "amptray-fps.sock")));
+            Directory.CreateDirectory(dir);
             using var restarted = new VulkanFpsSource(dir);
         }
-        finally { Directory.Delete(dir, recursive: true); }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
     }
 }

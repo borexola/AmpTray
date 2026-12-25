@@ -8,6 +8,7 @@
 #include <vulkan/vk_layer.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,6 +46,7 @@ static Instance *instances;
 static Device *devices;
 static int channel = -1;
 static struct sockaddr_un destination;
+static socklen_t destination_length;
 
 static void *key(void *handle) { return *(void **)handle; }
 static Instance *find_instance(void *handle) {
@@ -158,9 +160,15 @@ static void publish(Device *d, Counter *c, uint64_t elapsed) {
     if (channel < 0) {
         const char *runtime = getenv("XDG_RUNTIME_DIR");
         if (!runtime || runtime[0] != '/') return;
-        int n = snprintf(destination.sun_path, sizeof(destination.sun_path),
-                         "%s/amptray-fps.sock", runtime);
-        if (n < 0 || (size_t)n >= sizeof(destination.sun_path)) return;
+        /* Abstract sockets cross Steam's filesystem sandbox without exposing a host file.
+         * The exact name length matters: trailing NUL bytes are part of an abstract name. */
+        size_t length = strlen(runtime);
+        while (length > 1 && runtime[length - 1] == '/') length--;
+        int n = snprintf(destination.sun_path + 1, sizeof(destination.sun_path) - 1,
+                         "%.*s%samptray-fps.sock", (int)length, runtime,
+                         runtime[length - 1] == '/' ? "" : "/");
+        if (n < 0 || (size_t)n >= sizeof(destination.sun_path) - 1) return;
+        destination_length = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + n);
         destination.sun_family = AF_UNIX;
         channel = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
         if (channel < 0) return;
@@ -172,7 +180,7 @@ static void publish(Device *d, Counter *c, uint64_t elapsed) {
                      (unsigned long long)c->frames, (unsigned long long)elapsed);
     if (n > 0 && (size_t)n < sizeof(message))
         (void)sendto(channel, message, (size_t)n, MSG_DONTWAIT | MSG_NOSIGNAL,
-                     (struct sockaddr *)&destination, sizeof(destination));
+                     (struct sockaddr *)&destination, destination_length);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL present(VkQueue queue, const VkPresentInfoKHR *info) {

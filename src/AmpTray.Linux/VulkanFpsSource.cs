@@ -19,7 +19,6 @@ namespace AmpTray.Linux;
 public sealed class VulkanFpsSource : IDisposable
 {
     private readonly Socket _socket;
-    private readonly string _path;
     private readonly Thread _thread;
     private readonly VulkanFpsTally _tally;
     private volatile bool _stopped;
@@ -31,8 +30,9 @@ public sealed class VulkanFpsSource : IDisposable
         _tally = new VulkanFpsTally(processName);
         if (!Path.IsPathFullyQualified(runtimeDirectory) || !Directory.Exists(runtimeDirectory))
             throw new IOException("A login-session runtime directory is required.");
-        _path = Path.Combine(runtimeDirectory, "amptray-fps.sock");
-        if (Encoding.UTF8.GetByteCount(_path) >= 108)
+        string endpoint = EndpointName(runtimeDirectory);
+        // The layer's limit: sun_path (108) less its formatting terminator.
+        if (Encoding.UTF8.GetByteCount(endpoint) > 107)
             throw new IOException("The login-session runtime path is too long.");
         _socket = new Socket(AddressFamily.Unix, SocketType.Dgram, ProtocolType.Unspecified);
         try
@@ -40,25 +40,17 @@ public sealed class VulkanFpsSource : IDisposable
             int passCredentials = 1;
             if (setsockopt(_socket.Handle.ToInt32(), 1, 16, ref passCredentials, sizeof(int)) != 0)
                 throw new IOException("Cannot identify FPS senders.");
-            if (File.Exists(_path))
+            // Abstract sockets live in the network namespace, not the filesystem. Steam's
+            // pressure-vessel shares our network but hides arbitrary XDG_RUNTIME_DIR files.
+            // Keep the runtime path in the name to isolate sessions; SO_PASSCRED checks UID.
+            try
             {
-                // A dead receiver leaves its socket pathname behind. Never displace a live one.
-                using var probe = new Socket(AddressFamily.Unix, SocketType.Dgram, ProtocolType.Unspecified);
-                try
-                {
-                    probe.Connect(new UnixDomainSocketEndPoint(_path));
-                    throw new IOException("Another FPS receiver is already running.");
-                }
-                catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionRefused)
-                {
-                    if (new FileInfo(_path).LinkTarget != null)
-                        throw new IOException("The FPS socket path is a symbolic link.");
-                    File.Delete(_path);
-                }
+                _socket.Bind(new UnixDomainSocketEndPoint(endpoint));
             }
-            _socket.Bind(new UnixDomainSocketEndPoint(_path));
-            if (OperatingSystem.IsLinux())
-                File.SetUnixFileMode(_path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
+            {
+                throw new IOException("Another FPS receiver is already running.", ex);
+            }
             _thread = new Thread(Read) { IsBackground = true, Name = "Vulkan FPS" };
             _thread.Start();
         }
@@ -67,6 +59,16 @@ public sealed class VulkanFpsSource : IDisposable
             _socket.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// The abstract address (leading NUL) both sides derive from XDG_RUNTIME_DIR. It must match
+    /// fps_layer.c byte for byte: trailing slashes dropped, then "/amptray-fps.sock".
+    /// </summary>
+    internal static string EndpointName(string runtimeDirectory)
+    {
+        string directory = runtimeDirectory.TrimEnd('/');
+        return "\0" + directory + "/amptray-fps.sock";
     }
 
     public IReadOnlyList<FpsEntry> Snapshot() => _tally.Snapshot(Stopwatch.GetTimestamp());
@@ -105,7 +107,7 @@ public sealed class VulkanFpsSource : IDisposable
         // poll has a finite wait; don't close/reuse its descriptor underneath the reader.
         _thread.Join(1500);
         _socket.Dispose();
-        try { File.Delete(_path); } catch (IOException) { }
+        // The kernel releases an abstract address when the socket closes, including on a crash.
     }
 
     [StructLayout(LayoutKind.Sequential)]
