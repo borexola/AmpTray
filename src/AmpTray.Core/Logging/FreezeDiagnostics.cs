@@ -25,7 +25,9 @@ public enum FreezeEvent
     FpsRead, FpsOpen, FpsParse, FpsResult, FpsPublish, FeedOpen, FeedParse,
     WriterStage, WriterSlow, PulseStage, PublishFallback,
     // A shutdown cancelled in the widget: the two steps towards the service, and the shutdown log.
-    CancelFlag, CancelAbort, ShutdownLogSlow
+    CancelFlag, CancelAbort, ShutdownLogSlow,
+    // The service's values handed to the widget through shared memory instead of files.
+    SharedCreate, SharedOpen, SharedRead
 }
 
 public enum FreezeRole { Widget, Service }
@@ -128,13 +130,16 @@ public static class FreezeDiagnostics
         private Mark _writerMark = Idle, _pulseMark = Idle;
         private int _beforeClose, _failureStage, _failureCode;
         private Action<Action>? _post;
+        private readonly BoundedFile _file;
         /// <summary>The file append; tests replace it to stand in for a file system that does not answer.</summary>
-        internal Action<string, string, Action<int>?> Append = AppendBounded;
+        internal Action<string, string, Action<int>?> Append;
 
         internal Session(string path, FreezeRole role, Version version, string? legacy = null)
         {
             _path = path;
             _legacy = legacy;
+            _file = new BoundedFile(path);
+            Append = (_, text, stage) => _file.Append(text, stage);
             _role = role == FreezeRole.Service ? role : FreezeRole.Widget;
             _writer = new Thread(WriteLoop) { IsBackground = true, Name = "Freeze diagnostics" };
             _pulse = new Thread(PulseLoop) { IsBackground = true, Name = "Freeze diagnostics pulse" };
@@ -372,6 +377,10 @@ public static class FreezeDiagnostics
                 }
                 Thread.Sleep(250);
             }
+            EnterWriter(6);
+            try { _file.Dispose(); }
+            catch { /* the trace ends here either way */ }
+            EnterWriter(0);
         }
 
         /// <summary>True when the old shared file is gone.</summary>
@@ -399,45 +408,96 @@ public static class FreezeDiagnostics
         }
     }
 
-    /// <summary><paramref name="stage"/> is told which file call comes next (the writer stages), so a stuck one can be named.</summary>
+    /// <summary>
+    /// One append: open, write, close. <paramref name="stage"/> is told which file call comes next
+    /// (the writer stages), so a stuck one can be named. The running trace keeps its file open
+    /// instead (<see cref="BoundedFile"/>).
+    /// </summary>
     internal static void AppendBounded(string path, string text, Action<int>? stage = null)
     {
-        byte[] bytes = Encoding.ASCII.GetBytes(text);
-        if (bytes.Length > MaxBytes) throw new ArgumentOutOfRangeException(nameof(text));
-        stage?.Invoke(1);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        // A second copy of the same process fails this open and retries asynchronously. Readers may
-        // copy the file. No lock held by the UI or the monitor; no rotating backups or temporary file.
-        stage?.Invoke(2);
-        var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+        var file = new BoundedFile(path);
         bool failed = true;
         try
         {
-            stage?.Invoke(3);
-            if (file.Length + bytes.Length > MaxBytes)
-            {
-                // Whatever the size of this batch, old and new together stay under the cap.
-                int keep = (int)Math.Min(file.Length, Math.Min(KeepBytes, MaxBytes - bytes.Length));
-                var tail = new byte[keep];
-                file.Position = file.Length - keep;
-                file.ReadExactly(tail);
-                int first = Array.IndexOf(tail, (byte)'\n') + 1;
-                if (first == 0) first = keep;
-                file.SetLength(0); // truncate BEFORE writing: no transient growth above the cap
-                file.Position = 0;
-                file.Write(tail.AsSpan(first));
-            }
-            stage?.Invoke(4);
-            file.Position = file.Length;
-            file.Write(bytes);
-            stage?.Invoke(5);
-            file.Flush();
+            file.Append(text, stage);
             failed = false;
         }
         finally
         {
-            stage?.Invoke(failed ? 8 : 6);
-            file.Dispose();
+            // After a failure the file is closed already, as stage 8.
+            if (!failed)
+            {
+                stage?.Invoke(6);
+                file.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// The trace file, capped at <see cref="MaxBytes"/> and kept open from one batch to the next.
+    /// Opening a file by name is the call that a user's system held up for up to 48 s at a time, in
+    /// both processes at once; a file that is already open is not opened again. Others may read and
+    /// copy it meanwhile (they must allow for it being written). After a failed call the file is
+    /// closed and opened afresh for the next batch.
+    /// </summary>
+    internal sealed class BoundedFile(string path) : IDisposable
+    {
+        private FileStream? _file;
+
+        public void Append(string text, Action<int>? stage = null)
+        {
+            byte[] bytes = Encoding.ASCII.GetBytes(text);
+            if (bytes.Length > MaxBytes) throw new ArgumentOutOfRangeException(nameof(text));
+            if (_file == null)
+            {
+                stage?.Invoke(1);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                // A second copy of the same process fails this open and retries asynchronously. No
+                // lock held by the UI or the monitor; no rotating backups or temporary file.
+                stage?.Invoke(2);
+                _file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+            }
+            FileStream file = _file;
+            bool failed = true;
+            try
+            {
+                stage?.Invoke(3);
+                if (file.Length + bytes.Length > MaxBytes)
+                {
+                    // Whatever the size of this batch, old and new together stay under the cap.
+                    int keep = (int)Math.Min(file.Length, Math.Min(KeepBytes, MaxBytes - bytes.Length));
+                    var tail = new byte[keep];
+                    file.Position = file.Length - keep;
+                    file.ReadExactly(tail);
+                    int first = Array.IndexOf(tail, (byte)'\n') + 1;
+                    if (first == 0) first = keep;
+                    file.SetLength(0); // truncate BEFORE writing: no transient growth above the cap
+                    file.Position = 0;
+                    file.Write(tail.AsSpan(first));
+                }
+                stage?.Invoke(4);
+                file.Position = file.Length;
+                file.Write(bytes);
+                stage?.Invoke(5);
+                file.Flush();
+                failed = false;
+            }
+            finally
+            {
+                if (failed)
+                {
+                    stage?.Invoke(8);
+                    _file = null;
+                    file.Dispose();
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            FileStream? file = _file;
+            _file = null;
+            file?.Dispose();
         }
     }
 }

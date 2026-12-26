@@ -192,7 +192,11 @@ public partial class App : System.Windows.Application, ISettingsHost
     private void StartUp(StartupEventArgs e)
     {
         using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.Startup);
+        // Trace: which step of starting up has been reached (a = step). A user's widget once did not
+        // answer for 26 s somewhere before step 10, with nothing recorded to say where.
+        static void Step(int reached) => FreezeDiagnostics.Record(FreezeEvent.Startup, reached);
         _settings = Settings.Load();
+        Step(1); // settings read
         // The floating widget always starts compact (expanded is a per-session view); a window or a
         // full-screen panel comes back the way it was left.
         if (_settings.View == Ui.ViewModes.Widget) _settings.Expanded = false;
@@ -207,11 +211,14 @@ public partial class App : System.Windows.Application, ISettingsHost
             _settings.StartupConfigured = true;
             _settings.Save();
         }
+        Step(2); // installer language and start-with-Windows settled
         Theme.Apply(Theme.Resolve(_settings));
         Loc.Apply(_settings.Language);
         Loc.Changed += OnLanguageChanged;
+        Step(3); // theme and language applied
 
         _window = new WidgetWindow();
+        Step(4); // main window created
         _window.MenuRequested += () => ShowWidgetMenu(null);
         _window.Moved += SavePosition;
         _window.Saved = new WidgetWindow.Placement(_settings.WindowLeft, _settings.WindowTop, _settings.WindowWidth, _settings.WindowHeight, _settings.WindowMaximized);
@@ -241,12 +248,15 @@ public partial class App : System.Windows.Application, ISettingsHost
             if (_lastGpu != null) _window.ShowGpu(_lastGpu, _gpuStats);
         };
         PlaceWindow();
+        Step(5); // main window placed
 
         _hotkey = new Ui.HotkeyController(new Platform.WindowsHotkey(), windows: true,
             () => _settings.ToggleHotkey, v => { _settings.ToggleHotkey = v; _settings.Save(); }, run => Dispatcher.BeginInvoke(run));
         _hotkey.Pressed += ToggleByHotkey;
+        Step(6); // hotkey controller created
 
         BuildTray();
+        Step(7); // tray icon and menu built
 
         // Reads the current claims each time (never the live settings list), so a settings change that claims or frees a meter is followed.
         _claims = CardSettings.ClaimedBy(_settings.ExtraCards);
@@ -257,6 +267,7 @@ public partial class App : System.Windows.Application, ISettingsHost
 
         _gpu = new GpuPoller(_settings.PollMs, _settings.GpuIndex, _settings.GpuId);
         _gpu.Sample += g => Dispatcher.BeginInvoke(() => OnGpuSample(g));
+        Step(8); // device and GPU pollers created
 
         // Sleep/resume and clock changes make elapsed wall-clock time meaningless for the shutdown rules.
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
@@ -264,13 +275,24 @@ public partial class App : System.Windows.Application, ISettingsHost
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         // Our text must not stay in games after AmpTray has gone, however it goes.
         AppDomain.CurrentDomain.ProcessExit += (_, _) => CloseOverlay();
+        Step(9); // system events hooked
 
+        // Should the service's shared readings be there but refuse to open, Settings → Logs says so
+        // (a service that publishes there writes no files, so nothing else would tell). Set before
+        // the first read is asked for, and written from another thread: the reader does not wait for a log.
+        SharedPublication.OpenRefused = (which, error) => System.Threading.Tasks.Task.Run(() => AppLog.Warn("service", "shared-readings",
+            "The background service's readings are in shared memory but could not be opened; they may be missing",
+            ("readings", which == 1 ? "fps" : "psu"), ("error", error)));
         ApplySettings();
+        Step(10); // settings applied (recorded as SettingsApply too)
         if (_settings.MainWidgetOnScreen) _window.Reveal();
+        Step(11); // main window shown
         _ = _hotkey.StartAsync();
         _poller.Start();
         _gpu.Start();
+        Step(12); // pollers started
         SyncExtras();
+        Step(13); // other cards' widgets
         if (_settings.CheckUpdates) _ = CheckForUpdatesAsync();
 
         // FPS comes from the background service's fps.json; show the foreground process, else the busiest one.

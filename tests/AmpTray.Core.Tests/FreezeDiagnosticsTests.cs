@@ -269,10 +269,91 @@ public sealed class FreezeDiagnosticsTests : IDisposable
 
     private string ReadTrace() => Read(LogPath);
 
+    /// <summary>Reads the trace while its writer has it open, as a copy or an upload does.</summary>
     private static string Read(string path)
     {
-        try { return File.ReadAllText(path); }
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(file);
+            return reader.ReadToEnd();
+        }
         catch (IOException) { return ""; }
+    }
+
+    [Fact]
+    public void TheTraceFileIsOpenedOnceAndKeptOpenBetweenBatches()
+    {
+        // Opening by name is what a user's system held up for up to 48 s: it is done once.
+        var stages = new System.Collections.Generic.List<int>();
+        using (var file = new FreezeDiagnostics.BoundedFile(LogPath))
+        {
+            file.Append("one\n", stages.Add);
+            file.Append("two\n", stages.Add);
+            file.Append("three\n", stages.Add);
+            Assert.Equal(new[] { 1, 2, 3, 4, 5, 3, 4, 5, 3, 4, 5 }, stages);
+            Assert.Equal("one\ntwo\nthree\n", Read(LogPath)); // readable while it is open, and flushed
+        }
+        Assert.Equal("one\ntwo\nthree\n", File.ReadAllText(LogPath));
+        File.Delete(LogPath); // let go of on Dispose
+        Assert.False(File.Exists(LogPath));
+    }
+
+    [Fact]
+    public void TheOpenTraceFileStaysUnderTheCapFromBatchToBatch()
+    {
+        string line = new string('k', 99) + "\n";
+        string batch = string.Concat(Enumerable.Repeat(line, 4000)); // 400,000 bytes
+        using (var file = new FreezeDiagnostics.BoundedFile(LogPath))
+        {
+            for (int i = 0; i < 20; i++)
+            {
+                file.Append(batch);
+                file.Append("marker " + i + "\n");
+                Assert.InRange(new FileInfo(LogPath).Length, 1, FreezeDiagnostics.MaxBytes);
+            }
+        }
+        string[] lines = File.ReadAllLines(LogPath);
+        Assert.Equal("marker 19", lines[^1]);
+        Assert.All(lines, l => Assert.True(l.Length == 99 || l.StartsWith("marker "), "a line was cut")); // whole lines only
+        Assert.Single(Directory.GetFiles(_folder));
+    }
+
+    [Fact]
+    public void AfterAFailedCallTheTraceFileIsOpenedAfresh()
+    {
+        // A device that opens and then refuses the work: Linux has one.
+        if (!OperatingSystem.IsLinux() || !File.Exists("/dev/full")) return;
+        var stages = new System.Collections.Generic.List<int>();
+        using var file = new FreezeDiagnostics.BoundedFile("/dev/full");
+        Assert.ThrowsAny<Exception>(() => file.Append("one\n", stages.Add));
+        Assert.Equal(8, stages[^1]);
+        stages.Clear();
+        Assert.ThrowsAny<Exception>(() => file.Append("two\n", stages.Add));
+        Assert.Equal(new[] { 1, 2 }, stages.Take(2)); // opened again, not written to a handle that failed
+    }
+
+    [Fact]
+    public async Task TheRunningTraceOpensItsFileOnce()
+    {
+        using var session = new FreezeDiagnostics.Session(LogPath, FreezeRole.Widget, new Version(1, 2, 3));
+        int opens = 0, batches = 0;
+        var append = session.Append;
+        session.Append = (path, text, stage) =>
+        {
+            append(path, text, reached => { if (reached == 2) Interlocked.Increment(ref opens); stage?.Invoke(reached); });
+            Interlocked.Increment(ref batches);
+        };
+        session.Start();
+        for (int i = 0; i < 6; i++)
+        {
+            // Each record is in the file before the next is made: six batches at the least.
+            session.Record(FreezeEvent.PsuSample, 1000 + i);
+            string marker = "event=PsuSample kind=event op=0 a=" + (1000 + i) + " ";
+            await Until(() => ReadTrace().Contains(marker));
+        }
+        Assert.True(Volatile.Read(ref batches) >= 6, "batches: " + batches);
+        Assert.Equal(1, Volatile.Read(ref opens));
     }
 
     private static async Task Until(Func<bool> condition)

@@ -50,6 +50,8 @@ runs: **`freeze-diagnostics-widget.txt`** (the Windows widget) and
 `%ProgramData%\AmpTray` and press Enter to open the folder. After reproducing the OCCT freeze, copy
 **both files** before doing further testing. No separate logging switch is needed. The single
 `freeze-diagnostics.txt` of earlier investigation builds is removed when this build starts.
+AmpTray and its background service keep these files open while they run: copy both (to the
+Desktop, say) and attach the copies rather than the originals.
 
 Each plain-text file is capped at **2,500,000 bytes**, so the two together never exceed
 **5,000,000 bytes (5 MB)**. Older entries are discarded to retain recent activity; there are no

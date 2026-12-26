@@ -32,6 +32,8 @@ public static class Program
                 ServiceSettings.Folder, Logging.FreezeRole.Service, UpdateChecker.Current);
             AppDomain.CurrentDomain.UnhandledException += (_, e) =>
                 Logging.FreezeDiagnostics.Fatal(e.ExceptionObject as Exception);
+            // The installed service, and only it, hands its values to the widget through shared memory.
+            SharedPublication.PublishFromThisProcess = true;
             ServiceBase.Run(new AmpTrayService());
             return 0;
         }

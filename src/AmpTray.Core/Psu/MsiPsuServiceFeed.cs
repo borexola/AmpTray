@@ -34,8 +34,12 @@ public sealed class MsiPsuServiceFeed
                 Published = DateTime.Now, Configuration = ConfigurationKey(config.MsiPsu.ToSettings(), config.Shutdown, config.PollMs),
                 SampleTime = state.Sample?.Timestamp ?? default, Values = state.Sample?.Values(), Status = state.Status,
             };
+            byte[] json = JsonSerializer.SerializeToUtf8Bytes(feed);
+            // Shared memory where there is any (the installed Windows service): then no file is written,
+            // and nothing here can wait on the file system while the caller holds the service's lock.
+            if (SharedPublication.Psu.TryPublish(json)) return;
             string tmp = FilePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(feed));
+            File.WriteAllBytes(tmp, json);
             PublishedFile.Replace(tmp, FilePath);
         }
         catch (Exception ex)
@@ -48,13 +52,65 @@ public sealed class MsiPsuServiceFeed
     /// <summary>A publication is about a kilobyte; more than this is not one.</summary>
     internal const int MaxFileBytes = 256 * 1024;
 
+    /// <summary>A publication older than this is no longer shown (<see cref="Evaluate"/>).</summary>
+    private static readonly TimeSpan MaxAge = TimeSpan.FromSeconds(5);
+
+    private static MsiPsuServiceFeed? _lastShared; // the last one taken from shared memory
+
+    private bool Current(DateTime now) => now >= Published && now - Published <= MaxAge;
+
     /// <summary>
-    /// The file's content, or null when it is missing, unreadable or not a publication. This is the
-    /// part that can block for as long as the file system does: the widget calls it from a background
+    /// Looks in shared memory. True when that settles it (<paramref name="feed"/> is the answer,
+    /// which may be none); false when the file has to be read. Never blocks.
+    /// </summary>
+    private static bool FromMemory(out MsiPsuServiceFeed? feed)
+    {
+        feed = null;
+        try
+        {
+            switch (SharedPublication.Psu.TryRead(out byte[]? bytes))
+            {
+                case SharedRead.Value:
+                    MsiPsuServiceFeed? read = null;
+                    try { read = JsonSerializer.Deserialize<MsiPsuServiceFeed>(bytes!); }
+                    catch (JsonException) { }
+                    if (read == null || !read.Current(DateTime.Now))
+                    {
+                        System.Threading.Volatile.Write(ref _lastShared, null); // not to come back when the service is next caught writing
+                        SharedPublication.Psu.Note(3); // the service stopped, or is an older one that writes the file
+                        return false;
+                    }
+                    System.Threading.Volatile.Write(ref _lastShared, read);
+                    SharedPublication.Psu.Note(0);
+                    feed = read;
+                    return true;
+                case SharedRead.Busy:
+                    // The service is writing this very moment. What we had a moment ago stays (it is
+                    // judged for age when shown), and no file is opened for it.
+                    var last = System.Threading.Volatile.Read(ref _lastShared);
+                    feed = last != null && last.Current(DateTime.Now) ? last : null;
+                    return true;
+                default:
+                    System.Threading.Volatile.Write(ref _lastShared, null); // cleared, or no block: what we had is over
+                    return false;
+            }
+        }
+        catch (Exception ex)
+        {
+            FreezeDiagnostics.Error(FreezeEvent.SharedRead, ex);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The latest publication: from shared memory when a current one is there, else the file's
+    /// content, or null when that is missing, unreadable or not a publication. The file read is the
+    /// part that can block for as long as the file system does: the widget calls this from a background
     /// thread (<see cref="LatestValue{T}"/>) and judges the result with <see cref="Evaluate"/> on its own.
     /// </summary>
     public static MsiPsuServiceFeed? Load()
     {
+        if (FromMemory(out MsiPsuServiceFeed? shared)) return shared;
         using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.FeedRead);
         try
         {
@@ -91,7 +147,7 @@ public sealed class MsiPsuServiceFeed
         try
         {
             if (feed == null || feed.Configuration != ConfigurationKey(settings, shutdown, pollMs)
-                || now < feed.Published || now - feed.Published > TimeSpan.FromSeconds(5))
+                || now < feed.Published || now - feed.Published > MaxAge)
             {
                 FreezeDiagnostics.Record(FreezeEvent.FeedResult, 1); // missing/mismatched/expired publication
                 return new(true, null, waiting);
@@ -122,6 +178,7 @@ public sealed class MsiPsuServiceFeed
 
     public static void Clear()
     {
+        SharedPublication.Psu.Clear();
         try { File.Delete(FilePath); } catch { }
     }
 }
