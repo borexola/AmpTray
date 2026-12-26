@@ -169,7 +169,7 @@ public sealed class BackgroundMonitor : IDisposable
         _cancelStamp = stamp;
 
         var suppressed = _rules.SuppressActive().Select(r => r.ToString()).ToList();
-        _psuRules.Suppress();
+        _psuRules.Suppress(now: DateTime.Now);
         foreach (var w in _extras) suppressed.AddRange(w.Rules.SuppressActive().Select(r => $"{r} ({w.Label})"));
         bool wasIssued = _issued;
         if (_issued)
@@ -266,10 +266,11 @@ public sealed class BackgroundMonitor : IDisposable
             pending.AddRange(r.Pending);
             triggered ??= r.Triggered;
         }
-        var psu = _psuRules.EvaluateShutdown(_psu?.State.Sample, now, _psuSettings, _cfg.Shutdown.Enabled);
+        var psuState = _psu?.State; // one look: what is judged is what is published
+        var psu = _psuRules.EvaluateShutdown(psuState?.Sample, now, _psuSettings, _cfg.Shutdown.Enabled, psuState?.Interruptions ?? 0);
         pending.AddRange(psu.Pending);
         triggered ??= psu.Triggered;
-        if (_psu != null) MsiPsuServiceFeed.Publish(_psu.State, _cfg);
+        if (psuState != null) MsiPsuServiceFeed.Publish(psuState, _cfg);
         // PSU loss, disarm, edits and disable invalidate an already scheduled PSU countdown too.
         if (_issuedPsu is { } issued && psu.Pending.All(p => p.Card != issued.Card))
         {

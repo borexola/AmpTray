@@ -27,7 +27,9 @@ public enum FreezeEvent
     // A shutdown cancelled in the widget: the two steps towards the service, and the shutdown log.
     CancelFlag, CancelAbort, ShutdownLogSlow,
     // The service's values handed to the widget through shared memory instead of files.
-    SharedCreate, SharedOpen, SharedRead
+    SharedCreate, SharedOpen, SharedRead,
+    // The PSU reader tries again after a failed open or read: a = failures in a row, b = wait in ms.
+    PsuRetry
 }
 
 public enum FreezeRole { Widget, Service }

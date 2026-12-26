@@ -115,7 +115,7 @@ Each connector shows **ΔA**: the highest minus lowest current across its six pi
 
 The updated **Windows background service** reads the PSU and keeps armed shutdown rules running after **Quit** and before sign-in. Install the matching beta MSI and enable background monitoring in **Settings → Window**. The app displays the service's readings; with no running service, it reads the PSU itself and must stay open for protection. Alarms require the app to remain open.
 
-Existing PSU users must accept the updated notice once to allow background monitoring. Missing or stale readings stop rule timing and cancel a PSU countdown; unavailable telemetry is not protection. Thresholds are user choices, not manufacturer safety ratings.
+Existing PSU users must accept the updated notice once to allow background monitoring. Missing or stale readings stop rule timing and cancel a PSU countdown; unavailable telemetry is not protection. If the PSU reader loses contact with the device (no reply, unplugged, or in use by another program), AmpTray closes the connection and tries again by itself: after 2 seconds, then at growing intervals of up to a minute. A rule you cancelled stays cancelled through such a break, until its reading is seen back in range. Thresholds are user choices, not manufacturer safety ratings.
 
 No PSU settings, fan controls or firmware are changed: automatic shutdown shuts down **Windows**. PSU readings are not included in CSV logging or in-game overlays.
 

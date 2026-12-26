@@ -15,6 +15,8 @@ public sealed class MsiPsuServiceFeed
     public DateTime SampleTime { get; set; }
     public double[]? Values { get; set; }
     public string Status { get; set; } = "";
+    /// <summary><see cref="MsiPsuState.Interruptions"/> of the service's reader (0 from a service older than this).</summary>
+    public long Interruptions { get; set; }
     public static string FilePath => Path.Combine(ServiceSettings.Folder, "psu.json");
 
     public static string ConfigurationKey(MsiPsuSettings settings, ShutdownSettings shutdown, int pollMs) =>
@@ -33,6 +35,7 @@ public sealed class MsiPsuServiceFeed
             {
                 Published = DateTime.Now, Configuration = ConfigurationKey(config.MsiPsu.ToSettings(), config.Shutdown, config.PollMs),
                 SampleTime = state.Sample?.Timestamp ?? default, Values = state.Sample?.Values(), Status = state.Status,
+                Interruptions = state.Interruptions,
             };
             byte[] json = JsonSerializer.SerializeToUtf8Bytes(feed);
             // Shared memory where there is any (the installed Windows service): then no file is written,
@@ -167,7 +170,7 @@ public sealed class MsiPsuServiceFeed
             }
             FreezeDiagnostics.Record(FreezeEvent.FeedResult, 0, (long)(now - feed.SampleTime).TotalMilliseconds,
                 (long)(now - feed.Published).TotalMilliseconds);
-            return new(true, new MsiPsuSnapshot(feed.SampleTime, values), "");
+            return new(true, new MsiPsuSnapshot(feed.SampleTime, values), "", feed.Interruptions);
         }
         catch (Exception ex)
         {

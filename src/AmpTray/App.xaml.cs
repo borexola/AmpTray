@@ -1517,7 +1517,8 @@ public partial class App : System.Windows.Application, ISettingsHost
             }
             result = new ShutdownEvaluation(all, triggered);
         }
-        var psuResult = _psuProtection.EvaluateShutdown(MsiPsuState.Sample, now, _settings.MsiPsu, cfg.Enabled);
+        var psuState = MsiPsuState;
+        var psuResult = _psuProtection.EvaluateShutdown(psuState.Sample, now, _settings.MsiPsu, cfg.Enabled, psuState.Interruptions);
         result = new ShutdownEvaluation(result.Pending.Concat(psuResult.Pending).ToList(), psuResult.Triggered ?? result.Triggered);
         _pending = result.Pending;
 
@@ -1646,7 +1647,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         bool hadSomething = _pending.Count > 0 || _countdown != null || _deferredToService;
         // Every rule that is timing here, including one in a brief dip that is not shown as pending.
         var rules = _shutdown.SuppressActive().Union(_pending.Where(p => p.Card.Length == 0).Select(p => p.Rule)).ToList();
-        _psuProtection.Suppress();
+        _psuProtection.Suppress(now: DateTime.Now);
         _shutdown.Suppress(rules);
         foreach (var w in _extras)
             w.Rules.Suppress(w.Rules.SuppressActive().Union(_pending.Where(p => p.Card == w.Card.Id).Select(p => p.Rule)).ToList());
@@ -1754,7 +1755,8 @@ public partial class App : System.Windows.Application, ISettingsHost
             win.SetAlertedTemps(AlertMonitor.AlertedTemps(own, _settings.CustomAlerts, w.Last));
         }
         _raised = _extras.Count == 0 ? mine : mine.Concat(perCard.SelectMany(p => p.Raised)).ToList();
-        _raised = _raised.Concat(_psuProtection.EvaluateAlerts(MsiPsuState.Sample, now, _settings.MsiPsu)).ToList();
+        var psuState = MsiPsuState;
+        _raised = _raised.Concat(_psuProtection.EvaluateAlerts(psuState.Sample, now, _settings.MsiPsu, psuState.Interruptions)).ToList();
 
         // A fault stays what it was while the device is away: it has not been seen to clear.
         ushort active = _faultStatus;

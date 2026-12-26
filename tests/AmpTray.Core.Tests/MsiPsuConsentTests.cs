@@ -90,23 +90,209 @@ public sealed class MsiPsuConsentTests
     }
 
     [Fact]
-    public async Task FailedReadStopsWithoutRetryOrAnInventedZeroSample()
+    public async Task FailedReadIsTriedAgainOnANewHandleWithoutAnInventedZeroSample()
     {
-        var access = new FakeAccess();
+        var access = new FakeAccess(); // every read comes back without a reading
+        // The third failure parks the worker in its wait, so that what is counted below stands still.
+        var parked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var monitor = new MsiPsuMonitor(access)
+        {
+            RetryWait = failures =>
+            {
+                if (failures < 3) return TimeSpan.FromMilliseconds(5);
+                parked.TrySetResult();
+                return TimeSpan.FromHours(1);
+            },
+        };
+        var settings = Accepted();
+        monitor.Configure(settings, 500);
+        await parked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(monitor.State.Enabled);
+        Assert.Null(monitor.State.Sample);
+        Assert.Equal(MsiPsuMonitor.RetryingStatus, monitor.State.Status);
+        // One read per handle: a handle that failed an exchange is closed, never asked again.
+        Assert.Equal(3, access.Opens);
+        Assert.Equal(3, access.Reads);
+        Assert.Equal(3, access.Disposals);
+        Assert.Equal(1, access.MaxLive);
+        monitor.Configure(settings, 500); // unrelated panel/settings changes start no second worker
+        settings.Disable();
+        monitor.Configure(settings, 500);
+        Assert.False(monitor.State.Enabled);
+        await monitor.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(100);
+        Assert.Equal(3, access.Opens); // and nothing is opened once monitoring is off
+        Assert.Null(monitor.State.Sample);
+    }
+
+    [Fact]
+    public async Task ReadingsComeBackAfterFailuresAndTheWaitStartsOver()
+    {
+        var access = new ScriptedAccess(Step.OpenFails, Step.ReadFails, Step.OneReading, Step.Readings);
+        var waits = new ConcurrentQueue<int>();
+        var shown = new ConcurrentQueue<(string What, long Interruptions)>();
+        using var monitor = new MsiPsuMonitor(access)
+        {
+            RetryWait = failures => { waits.Enqueue(failures); return TimeSpan.FromMilliseconds(1); },
+        };
+        var order = new object(); // the start's own announcement runs beside the worker's: look and note as one step
+        monitor.Changed += () =>
+        {
+            lock (order)
+            {
+                var state = monitor.State;
+                shown.Enqueue((state.Sample != null ? "reading" : state.Status, state.Interruptions));
+            }
+        };
+        // What was shown, one entry for each change of it (the start's "waiting" left out).
+        List<(string What, long Interruptions)> Runs()
+        {
+            var runs = new List<(string What, long Interruptions)>();
+            foreach (var entry in shown)
+                if (entry.What != "Waiting for PSU readings…" && (runs.Count == 0 || runs[^1].What != entry.What)) runs.Add(entry);
+            return runs;
+        }
+        monitor.Configure(Accepted(), 500);
+        await Until(() => Runs().Count >= 4); // the last reading has not only been stored but announced
+        Assert.Equal("", monitor.State.Status);
+        Assert.NotNull(monitor.State.Sample);
+        monitor.Dispose();
+        await monitor.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Two failures in a row count 1, 2; the reading in between starts the next one at 1 again.
+        Assert.Equal(new[] { 1, 2, 1 }, waits.ToArray());
+        // A failure takes the last reading off the display at once; it never stays up as if current.
+        var first = Runs().GetRange(0, 4);
+        Assert.Equal(new[] { MsiPsuMonitor.RetryingStatus, "reading", MsiPsuMonitor.RetryingStatus, "reading" },
+            first.ConvertAll(run => run.What).ToArray());
+        // And the two readings are told apart as two runs by whoever saw nothing of the failure between them.
+        Assert.True(first[3].Interruptions > first[1].Interruptions);
+        Assert.Equal(4, access.Opens);
+        Assert.Equal(3, access.Disposals); // every handle that was opened (the first attempt opened none)
+        Assert.Equal(1, access.MaxLive);
+    }
+
+    [Fact]
+    public async Task ReadingsOfOneRunCarryOneNumberAndSwitchingOffEndsTheRun()
+    {
+        var access = new ScriptedAccess(Step.Readings);
+        var numbers = new ConcurrentDictionary<DateTime, long>(); // by reading: one can be announced twice
         using var monitor = new MsiPsuMonitor(access);
+        monitor.Changed += () => { if (monitor.State is { Sample: { } sample } state) numbers[sample.Timestamp] = state.Interruptions; };
+        var settings = Accepted();
+        monitor.Configure(settings, 500);
+        await Until(() => numbers.Count >= 2); // two readings, half a second apart
+        var seen = new List<long>(numbers.Values);
+        Assert.Equal(seen[0], seen[1]);
+        settings.Disable();
+        monitor.Configure(settings, 500);
+        Assert.True(monitor.State.Interruptions > seen[1]);
+        await monitor.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task ADeviceErrorWhileBeingSwitchedOffIsNotAFailureToRetry()
+    {
+        var access = new ScriptedAccess(Step.FailsWhenCancelled);
+        int waits = 0;
+        using var monitor = new MsiPsuMonitor(access)
+        {
+            RetryWait = _ => { Interlocked.Increment(ref waits); return TimeSpan.FromMilliseconds(1); },
+        };
+        var settings = Accepted();
+        monitor.Configure(settings, 500);
+        await access.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        settings.Disable();
+        monitor.Configure(settings, 500);
+        await monitor.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, Volatile.Read(ref waits));
+        Assert.Equal(1, access.Opens);
+        Assert.Equal(1, access.Disposals);
+        Assert.Equal("", monitor.State.Status);
+    }
+
+    [Fact]
+    public async Task ADeviceThatIsNotTheSupportedModelIsNotOpenedAgain()
+    {
+        var access = new ScriptedAccess(Step.Unsupported, Step.Readings);
+        using var monitor = new MsiPsuMonitor(access) { RetryWait = _ => TimeSpan.FromMilliseconds(1) };
         var settings = Accepted();
         monitor.Configure(settings, 500);
         await monitor.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(monitor.State.Enabled);
         Assert.Null(monitor.State.Sample);
-        Assert.Contains("stopped", monitor.State.Status);
-        Assert.Equal(1, access.Reads);
+        Assert.Equal(MsiPsuMonitor.StoppedStatus, monitor.State.Status);
         monitor.Configure(settings, 500); // unrelated panel/settings changes must not retry
         await monitor.Completion;
+        await Task.Delay(50);
         Assert.Equal(1, access.Opens);
         settings.Disable();
-        monitor.Configure(settings, 500); // safe after the failed worker disposed its CTS
+        monitor.Configure(settings, 500); // safe after the stopped worker disposed its CTS
         Assert.False(monitor.State.Enabled);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TurningOffOrDisposingDuringTheWaitEndsTheWorkerAndOpensNothingMore(bool dispose)
+    {
+        var access = new ScriptedAccess(Step.OpenFails, Step.Readings);
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var monitor = new MsiPsuMonitor(access)
+        {
+            RetryWait = _ => { waiting.TrySetResult(); return TimeSpan.FromHours(1); },
+        };
+        var settings = Accepted();
+        monitor.Configure(settings, 500);
+        await waiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (dispose) monitor.Dispose();
+        else
+        {
+            settings.Disable();
+            monitor.Configure(settings, 500);
+        }
+        await monitor.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, access.Opens);
+        Assert.False(monitor.State.Enabled);
+        Assert.Null(monitor.State.Sample);
+    }
+
+    [Fact]
+    public async Task ABrokenWaitRuleStopsTheWorkerAndSaysSo()
+    {
+        var access = new ScriptedAccess(Step.ReadFails, Step.Readings);
+        using var monitor = new MsiPsuMonitor(access) { RetryWait = _ => throw new InvalidOperationException("fixture") };
+        monitor.Configure(Accepted(), 500);
+        await monitor.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, access.Opens);
+        Assert.Equal(1, access.Disposals);
+        Assert.Null(monitor.State.Sample);
+        Assert.Equal(MsiPsuMonitor.StoppedStatus, monitor.State.Status);
+    }
+
+    [Theory]
+    [InlineData(0, 2)]
+    [InlineData(1, 2)]
+    [InlineData(2, 4)]
+    [InlineData(3, 8)]
+    [InlineData(5, 32)]
+    [InlineData(6, 60)]
+    [InlineData(7, 60)]
+    [InlineData(int.MaxValue, 60)]
+    public void TheWaitDoublesFromTwoSecondsToAMinute(int failures, int seconds) =>
+        Assert.Equal(TimeSpan.FromSeconds(seconds), MsiPsuMonitor.DefaultRetryWait(failures));
+
+    [Fact]
+    public void BothStatusTextsAreTranslated()
+    {
+        foreach (var language in Loc.Languages)
+        {
+            if (language.Code == "en") continue;
+            using var stream = typeof(Loc).Assembly.GetManifestResourceStream($"AmpTray.Resources.Strings.{language.Code}.json");
+            var strings = JsonSerializer.Deserialize<Dictionary<string, string>>(stream!)!;
+            Assert.True(strings.ContainsKey(MsiPsuMonitor.RetryingStatus), language.Code);
+            Assert.True(strings.ContainsKey(MsiPsuMonitor.StoppedStatus), language.Code);
+        }
     }
 
     [Fact]
@@ -179,6 +365,72 @@ public sealed class MsiPsuConsentTests
     }
 
     private static MsiPsuSettings Accepted() => new() { Enabled = true, AcceptedNotice = MsiPsuSettings.CurrentConsent, DeviceId = "fixture" };
+
+    private static async Task Until(Func<bool> condition)
+    {
+        var limit = DateTime.UtcNow.AddSeconds(10);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < limit, "Condition was not reached in 10 seconds.");
+            await Task.Delay(5);
+        }
+    }
+
+    private enum Step
+    {
+        OpenFails,   // the device cannot be opened (missing, or its lock is busy)
+        Unsupported, // what opens is not the supported model
+        ReadFails,   // opens, then no valid reply
+        OneReading,  // opens, one reading, then no valid reply
+        Readings,    // opens and keeps answering
+        FailsWhenCancelled, // opens; the read ends with a device error (not a cancellation) once monitoring is switched off
+    }
+
+    /// <summary>Each open takes the next step; the last one repeats.</summary>
+    private sealed class ScriptedAccess(params Step[] steps) : IMsiPsuAccess
+    {
+        public int Opens, Disposals, Live, MaxLive;
+        public TaskCompletionSource ReadEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IReadOnlyList<MsiPsuDevice> Discover() => throw new InvalidOperationException("Unexpected discovery.");
+
+        public IMsiPsuConnection Open(MsiPsuDevice device, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            Step step = steps[Math.Min(Interlocked.Increment(ref Opens), steps.Length) - 1];
+            if (step == Step.OpenFails) throw new System.IO.IOException("fixture: cannot open");
+            if (step == Step.Unsupported) throw new NotSupportedException("fixture: another model");
+            int live = Interlocked.Increment(ref Live);
+            MaxLive = Math.Max(MaxLive, live);
+            return new Connection(this, step);
+        }
+
+        private sealed class Connection(ScriptedAccess owner, Step step) : IMsiPsuConnection
+        {
+            private int _reads;
+
+            public MsiPsuSnapshot? Read(CancellationToken cancellation)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                int read = ++_reads;
+                owner.ReadEntered.TrySetResult();
+                if (step == Step.FailsWhenCancelled)
+                {
+                    cancellation.WaitHandle.WaitOne(TimeSpan.FromSeconds(10));
+                    throw new System.IO.IOException("fixture: the device went away");
+                }
+                if (step == Step.ReadFails || (step == Step.OneReading && read > 1))
+                    throw new TimeoutException("fixture: no reply");
+                return MsiPsuProtectionTests.Sample(DateTime.Now);
+            }
+
+            public void Dispose()
+            {
+                Interlocked.Increment(ref owner.Disposals);
+                Interlocked.Decrement(ref owner.Live);
+            }
+        }
+    }
 
     private sealed class GatedAccess : IMsiPsuAccess
     {

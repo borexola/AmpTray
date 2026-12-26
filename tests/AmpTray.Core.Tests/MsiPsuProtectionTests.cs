@@ -107,6 +107,220 @@ public sealed class MsiPsuProtectionTests
     }
 
     [Fact]
+    public void ACancelledRuleStaysCancelledThroughALossOfReadingsUntilItIsSeenClear()
+    {
+        var monitor = new MsiPsuProtection();
+        var cfg = Options();
+        ShutdownEvaluation At(double seconds, double? delta) =>
+            monitor.EvaluateShutdown(delta is double d ? Sample(Start.AddSeconds(seconds), d) : null, Start.AddSeconds(seconds), cfg, true);
+        monitor.Suppress(Assert.Single(At(0, 5).Pending).Card);
+        Assert.Empty(At(1, 5).Pending);
+        Assert.Empty(At(2, null).Pending);   // a read failed
+        // Back two seconds later, still over the limit, and for longer than the rule's hold: nothing counts down.
+        foreach (double t in new double[] { 4, 5, 10, 15, 20 })
+        {
+            var result = At(t, 5);
+            Assert.Empty(result.Pending);
+            Assert.Null(result.Triggered);
+        }
+        Assert.Empty(At(21, 0).Pending);     // in range, but not yet for the ten seconds that make it clear
+        Assert.Empty(At(30, 0).Pending);
+        Assert.Empty(At(32, 0).Pending);     // clear: the rule is live again
+        Assert.Equal(TimeSpan.FromSeconds(10), Assert.Single(At(33, 5).Pending).Remaining);
+    }
+
+    [Fact]
+    public void ACancelThatArrivesJustAfterTheReadingsStoppedStillCancels()
+    {
+        // The service: the countdown is cancelled in the widget, a read fails, then the request gets here.
+        var monitor = new MsiPsuProtection();
+        var cfg = Options();
+        ShutdownEvaluation At(double seconds, double? delta) =>
+            monitor.EvaluateShutdown(delta is double d ? Sample(Start.AddSeconds(seconds), d) : null, Start.AddSeconds(seconds), cfg, true);
+        Assert.Single(At(0, 5).Pending);
+        Assert.Empty(At(1, null).Pending);
+        monitor.Suppress();
+        foreach (double t in new double[] { 3, 8, 13, 18 })
+        {
+            var result = At(t, 5);
+            Assert.Empty(result.Pending);
+            Assert.Null(result.Triggered);
+        }
+    }
+
+    [Fact]
+    public void WithoutACancelReadingsThatComeBackStartANewHoldAndALateCancelFindsNothing()
+    {
+        var monitor = new MsiPsuProtection();
+        var cfg = Options();
+        ShutdownEvaluation At(double seconds, double? delta) =>
+            monitor.EvaluateShutdown(delta is double d ? Sample(Start.AddSeconds(seconds), d) : null, Start.AddSeconds(seconds), cfg, true);
+        Assert.Single(At(0, 5).Pending);
+        Assert.Equal(TimeSpan.FromSeconds(1), Assert.Single(At(9, 5).Pending).Remaining);
+        Assert.Empty(At(10, null).Pending);
+        var back = At(12, 5);
+        Assert.Null(back.Triggered);
+        Assert.Equal(TimeSpan.FromSeconds(10), Assert.Single(back.Pending).Remaining);
+
+        // Away for longer than a Cancel can be on its way: one pressed then (for something else) is not about this rule.
+        Assert.Empty(At(13, null).Pending);
+        Assert.Empty(At(24, null).Pending);
+        monitor.Suppress();
+        Assert.Equal(TimeSpan.FromSeconds(10), Assert.Single(At(25, 5).Pending).Remaining);
+
+        // The same when nothing was judged between the loss and that Cancel (the service takes the Cancel first).
+        Assert.Empty(At(26, null).Pending);
+        monitor.Suppress(now: Start.AddSeconds(37));
+        Assert.Equal(TimeSpan.FromSeconds(10), Assert.Single(At(38, 5).Pending).Remaining);
+        // And one that comes in time counts, with or without the time given.
+        Assert.Empty(At(39, null).Pending);
+        monitor.Suppress(now: Start.AddSeconds(45));
+        Assert.Empty(At(46, 5).Pending);
+    }
+
+    [Fact]
+    public void AReadingFurtherThanTheGapFromTheLastOneEndsTheCountdownFirstAndStartsTheHoldOnTheNextCall()
+    {
+        var monitor = new MsiPsuProtection();
+        var cfg = Options();
+        ShutdownEvaluation At(double seconds, double sampled) =>
+            monitor.EvaluateShutdown(Sample(Start.AddSeconds(sampled)), Start.AddSeconds(seconds), cfg, true, 7);
+        Assert.Single(At(0, 0).Pending);
+        Assert.NotNull(At(10, 10).Triggered);
+        var late = At(21, 21);               // same run of readings, but eleven seconds without one
+        Assert.Empty(late.Pending);          // what calls the caller's countdown off
+        Assert.Null(late.Triggered);
+        Assert.Equal(TimeSpan.FromSeconds(10), Assert.Single(At(21, 21).Pending).Remaining);
+        var older = At(22, 20);              // a reading older than the last one
+        Assert.Empty(older.Pending);
+        Assert.Equal(TimeSpan.FromSeconds(10), Assert.Single(At(23, 23).Pending).Remaining);
+    }
+
+    [Theory]
+    [InlineData("off and on")]
+    [InlineData("edited and back")]
+    [InlineData("other device")]
+    public void ACancellationDoesNotOutliveItsRuleOrItsDeviceWhileTheReadingsAreAway(string kind)
+    {
+        var monitor = new MsiPsuProtection();
+        var cfg = Options();
+        ShutdownEvaluation At(double seconds, double? delta) =>
+            monitor.EvaluateShutdown(delta is double d ? Sample(Start.AddSeconds(seconds), d) : null, Start.AddSeconds(seconds), cfg, true);
+        monitor.Suppress(Assert.Single(At(0, 5).Pending).Card);
+        Assert.Empty(At(1, null).Pending);
+        if (kind == "off and on") cfg.ShutdownRules[0].Enabled = false;
+        if (kind == "edited and back") cfg.ShutdownRules[0].Value = 3;
+        if (kind == "other device") cfg.DeviceId = "another";
+        Assert.Empty(At(2, null).Pending);
+        if (kind == "off and on") cfg.ShutdownRules[0].Enabled = true;
+        if (kind == "edited and back") cfg.ShutdownRules[0].Value = 4;
+        Assert.Empty(At(3, null).Pending);
+        Assert.Equal(TimeSpan.FromSeconds(10), Assert.Single(At(4, 5).Pending).Remaining);
+    }
+
+    [Fact]
+    public void TheServicesNumberForItsRunOfReadingsReachesTheWidget()
+    {
+        using var dir = new TempDir();
+        ServiceSettings.FolderOverride = dir.Path;
+        try
+        {
+            var cfg = new ServiceSettings { MsiPsu = Options().ForService(), PollMs = 500, LogFolder = dir.Path };
+            var now = DateTime.Now;
+            MsiPsuServiceFeed.Publish(new(true, Sample(now), "", 1234567890123), cfg);
+            var read = MsiPsuServiceFeed.Read(cfg.MsiPsu.ToSettings(), cfg.Shutdown, cfg.PollMs, DateTime.Now);
+            Assert.NotNull(read.Sample);
+            Assert.Equal(1234567890123, read.Interruptions);
+            // A publication of a service older than this has no such number: 0, every time.
+            string old = File.ReadAllText(MsiPsuServiceFeed.FilePath).Replace("\"Interruptions\":1234567890123", "\"Other\":1");
+            Assert.DoesNotContain("Interruptions", old);
+            File.WriteAllText(MsiPsuServiceFeed.FilePath, old);
+            read = MsiPsuServiceFeed.Read(cfg.MsiPsu.ToSettings(), cfg.Shutdown, cfg.PollMs, DateTime.Now);
+            Assert.NotNull(read.Sample);
+            Assert.Equal(0, read.Interruptions);
+        }
+        finally { ServiceSettings.FolderOverride = null; }
+    }
+
+    [Fact]
+    public void AfterALossOfReadingsClearCountsFromWhatIsSeenNotFromBeforeTheLoss()
+    {
+        var monitor = new MsiPsuProtection();
+        var cfg = Options();
+        ShutdownEvaluation At(double seconds, double? delta) =>
+            monitor.EvaluateShutdown(delta is double d ? Sample(Start.AddSeconds(seconds), d) : null, Start.AddSeconds(seconds), cfg, true);
+        monitor.Suppress(Assert.Single(At(0, 5).Pending).Card);
+        Assert.Empty(At(5, null).Pending);
+        Assert.Empty(At(100, 0).Pending);    // the first reading after a long loss is in range: one reading is not "clear"
+        Assert.Empty(At(105, 5).Pending);    // over the limit again within the grace: the same cancelled occurrence
+        Assert.Empty(At(110, 0).Pending);
+        Assert.Empty(At(116, 0).Pending);    // in range since 105 + 11 s: clear
+        Assert.Single(At(117, 5).Pending);
+    }
+
+    [Theory]
+    [InlineData("disarmed")]
+    [InlineData("disabled")]
+    public void SwitchingTheRulesOrMonitoringOffStillEndsACancellation(string kind)
+    {
+        var monitor = new MsiPsuProtection();
+        var cfg = Options();
+        monitor.Suppress(Assert.Single(monitor.EvaluateShutdown(Sample(Start), Start, cfg, true).Pending).Card);
+        if (kind == "disabled") cfg.Enabled = false;
+        Assert.Empty(monitor.EvaluateShutdown(Sample(Start.AddSeconds(1)), Start.AddSeconds(1), cfg, kind != "disarmed").Pending);
+        cfg = Options();
+        Assert.Equal(TimeSpan.FromSeconds(10),
+            Assert.Single(monitor.EvaluateShutdown(Sample(Start.AddSeconds(2)), Start.AddSeconds(2), cfg, true).Pending).Remaining);
+    }
+
+    [Fact]
+    public void ReadingsThatStoppedAndCameBackUnseenStillEndTheCountdownAndStartANewHold()
+    {
+        // The reader failed and was back two seconds later while the caller was busy: it never saw "no reading".
+        var monitor = new MsiPsuProtection();
+        var cfg = Options();
+        ShutdownEvaluation At(double seconds, long run) =>
+            monitor.EvaluateShutdown(Sample(Start.AddSeconds(seconds)), Start.AddSeconds(seconds), cfg, true, run);
+        Assert.Single(At(0, 7).Pending);
+        Assert.Equal(TimeSpan.FromSeconds(1), Assert.Single(At(9, 7).Pending).Remaining);
+        var missed = At(11, 8);
+        Assert.Empty(missed.Pending);        // what the caller's running countdown is called off by
+        Assert.Null(missed.Triggered);
+        var again = At(11, 8);
+        Assert.Null(again.Triggered);
+        Assert.Equal(TimeSpan.FromSeconds(10), Assert.Single(again.Pending).Remaining);
+        Assert.Null(At(20, 8).Triggered);
+        Assert.NotNull(At(21, 8).Triggered);
+
+        // The same for a cancelled rule: it stays cancelled.
+        monitor.Suppress();
+        Assert.Empty(At(22, 9).Pending);
+        Assert.Empty(At(22, 9).Pending);
+        Assert.Empty(At(40, 9).Pending);
+    }
+
+    [Fact]
+    public void ReadingsThatStoppedAndCameBackUnseenStartAlarmTimingAgain()
+    {
+        var monitor = new MsiPsuProtection();
+        var cfg = Options();
+        cfg.Alerts[0].Seconds = 5;
+        IReadOnlyList<ActiveAlert> At(double seconds, long run) =>
+            monitor.EvaluateAlerts(Sample(Start.AddSeconds(seconds)), Start.AddSeconds(seconds), cfg, run);
+        var unbroken = new MsiPsuProtection();
+        foreach (double t in new double[] { 0, 4 })
+            Assert.Empty(unbroken.EvaluateAlerts(Sample(Start.AddSeconds(t)), Start.AddSeconds(t), cfg, 7));
+        Assert.Single(unbroken.EvaluateAlerts(Sample(Start.AddSeconds(6)), Start.AddSeconds(6), cfg, 7));
+
+        Assert.Empty(At(0, 7));
+        Assert.Empty(At(4, 7));
+        Assert.Empty(At(6, 8));              // raised here in the unbroken run above; not after the readings stopped in between
+        Assert.Empty(At(6, 8));
+        Assert.Empty(At(10, 8));
+        Assert.Single(At(12, 8));
+    }
+
+    [Fact]
     public void BriefDipKeepsHoldButCannotTriggerUntilFreshBeyondLimit()
     {
         var monitor = new MsiPsuProtection();
@@ -329,21 +543,75 @@ public sealed class MsiPsuProtectionTests
         }
     }
 
+    [Fact]
+    public async Task BackgroundReaderComesBackByItselfAfterAFirstReadWithoutAReply()
+    {
+        // What a user's trace showed a second after Windows started: the first request got no reply,
+        // and the service then read nothing for the rest of that run.
+        using var dir = new TempDir();
+        var logField = typeof(ServiceSettings).GetField("_log", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var previousLog = logField.GetValue(null);
+        logField.SetValue(null, null);
+        ServiceSettings.FolderOverride = dir.Path;
+        try
+        {
+            var cfg = new ServiceSettings { MsiPsu = Options().ForService(), PollMs = 500, LogFolder = dir.Path };
+            Assert.True(cfg.TrySave());
+            // The second read waits until the test has seen what the service published about the first.
+            var access = new BackgroundAccess { FailFirstRead = true, SecondRead = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+            try
+            {
+                using var service = new BackgroundMonitor(access);
+                var reload = typeof(BackgroundMonitor).GetMethod("ReloadIfChanged", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                reload.Invoke(service, null);
+                MsiPsuState Published() => MsiPsuServiceFeed.Read(cfg.MsiPsu.ToSettings(), cfg.Shutdown, cfg.PollMs, DateTime.Now);
+                async Task<MsiPsuState> Until(Func<MsiPsuState, bool> reached, string what)
+                {
+                    var limit = DateTime.UtcNow.AddSeconds(15); // includes the real first wait of 2 s
+                    MsiPsuState state;
+                    while (!reached(state = Published()))
+                    {
+                        Assert.True(DateTime.UtcNow < limit, what);
+                        await Task.Delay(20);
+                    }
+                    return state;
+                }
+                var failed = await Until(s => s.Status == MsiPsuMonitor.RetryingStatus, "The service did not publish that it is trying again.");
+                Assert.Null(failed.Sample);
+                Assert.True(access.Closed.Task.IsCompleted); // the handle of the failed read is closed
+
+                access.SecondRead.TrySetResult();
+                var back = await Until(s => s.Sample != null, "The service published no reading after its reader came back.");
+                Assert.Equal("", back.Status);
+                Assert.Equal(2, access.Opens);
+            }
+            finally { access.SecondRead.TrySetResult(); }
+        }
+        finally
+        {
+            logField.SetValue(null, previousLog);
+            ServiceSettings.FolderOverride = null;
+        }
+    }
+
     private sealed class BackgroundAccess : IMsiPsuAccess
     {
         public int Opens;
+        public bool FailFirstRead;
+        public TaskCompletionSource? SecondRead; // set: reads on a second or later handle wait for it
         public TaskCompletionSource Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public IReadOnlyList<MsiPsuDevice> Discover() => throw new InvalidOperationException("No UI discovery expected.");
         public IMsiPsuConnection Open(MsiPsuDevice device, CancellationToken token)
         {
-            Interlocked.Increment(ref Opens);
-            return new Connection(this);
+            return new Connection(this, Interlocked.Increment(ref Opens));
         }
-        private sealed class Connection(BackgroundAccess access) : IMsiPsuConnection
+        private sealed class Connection(BackgroundAccess access, int id) : IMsiPsuConnection
         {
             public MsiPsuSnapshot? Read(CancellationToken token)
             {
+                if (access.FailFirstRead && id == 1) throw new TimeoutException("fixture: no reply");
+                if (id > 1) access.SecondRead?.Task.Wait(token);
                 access.Ready.TrySetResult();
                 return Sample(DateTime.Now);
             }
