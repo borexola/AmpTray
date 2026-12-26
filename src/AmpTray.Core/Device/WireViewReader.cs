@@ -73,6 +73,9 @@ public sealed class WireViewReader : IDisposable
         lock (_rejected) _rejected.Clear();
     }
 
+    /// <summary>The serial ports present now. Tests name a port of their own, which is never opened.</summary>
+    internal Func<string[]> PortNames = SerialPort.GetPortNames;
+
     public string? PortName { get; private set; }
 
     /// <summary>USB serial number of the connected meter; "" when it reports none or none is connected.</summary>
@@ -266,7 +269,11 @@ public sealed class WireViewReader : IDisposable
             port.RtsEnable = true;
             try { return ReadExact(port, len); }
             finally { port.RtsEnable = false; }
-        });
+        }, out bool lockBusy);
+        // Another program had the device for the whole wait. Nothing was asked of this port, so it
+        // has not failed identification and is not set aside for it: TryConnect tries it again on
+        // the next scan, as it does a port that is busy.
+        if (lockBusy) throw new TimeoutException("The shared device lock was busy.");
         return raw != null && Encoding.ASCII.GetString(raw).TrimEnd('\0') == WelcomeMessage;
     }
 
@@ -346,14 +353,22 @@ public sealed class WireViewReader : IDisposable
     }
 
     /// <summary>Opens the port under the shared lock (when available), runs one exchange, then closes and releases.</summary>
-    private byte[]? Exchange(string portName, Func<SerialPort, byte[]?> body)
+    private byte[]? Exchange(string portName, Func<SerialPort, byte[]?> body) => Exchange(portName, body, out _);
+
+    /// <summary><paramref name="lockBusy"/>: null because the shared lock was not ours in time; the port was not opened.</summary>
+    private byte[]? Exchange(string portName, Func<SerialPort, byte[]?> body, out bool lockBusy)
     {
+        lockBusy = false;
         var shared = GetLock();
         bool owned = false;
         if (shared != null)
         {
             owned = shared.Wait(2000);
-            if (!owned) return null;
+            if (!owned)
+            {
+                lockBusy = true;
+                return null;
+            }
         }
 
         try
@@ -432,7 +447,7 @@ public sealed class WireViewReader : IDisposable
     /// <summary>Serial ports belonging to the STM32 virtual COM port VID/PID, present right now.</summary>
     private IReadOnlyList<UsbSerialPort> FindCandidatePorts()
     {
-        var present = SerialPort.GetPortNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+        var present = PortNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
         string key = string.Join("|", present);
         if (key != _portSetKey)
         {

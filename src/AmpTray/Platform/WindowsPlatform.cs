@@ -54,19 +54,23 @@ public sealed class WindowsPlatform : IPlatform
     }
 
     /// <summary>
-    /// The shared mutex may already exist with an ACL we cannot create against (a tool running
-    /// elevated made it). Try to open it instead; if that fails too, run without it rather than dying.
+    /// The shared mutex is made so that every signed-in user's program can open it (see
+    /// <see cref="SharedMutex"/>). It may already exist with an ACL we cannot create against (a tool
+    /// running elevated made it). Try to open it instead; if that fails too, run without it rather than dying.
     /// </summary>
-    public IDeviceLock? OpenDeviceLock(out string? problem)
+    public IDeviceLock? OpenDeviceLock(out string? problem) => OpenDeviceLock(SharedMutexName, out problem);
+
+    /// <summary>Tests: under a name of their own.</summary>
+    internal static IDeviceLock? OpenDeviceLock(string name, out string? problem)
     {
         problem = null;
         try
         {
-            return new MutexLock(new Mutex(false, SharedMutexName));
+            return new MutexLock(SharedMutex.Create(name));
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
         {
-            try { return new MutexLock(Mutex.OpenExisting(SharedMutexName)); }
+            try { return new MutexLock(Mutex.OpenExisting(name)); }
             catch (Exception ex2) { problem = ex2.Message; return null; }
         }
         catch (Exception ex)
