@@ -85,6 +85,7 @@ public partial class WidgetWindow : Window
         _care.Tick += (_, _) => { StepShift(); UpdateDim(); };
         _care.Start();
         OpenWidgets.Add(this);
+        TopmostKeeper.RegisterWidget(this); // held back over a game in exclusive fullscreen, on top or not
         // A running timer and the list of widgets would keep a closed widget (another card's) alive.
         Closed += (_, _) =>
         {
@@ -208,6 +209,7 @@ public partial class WidgetWindow : Window
     /// Card 1's widget never sets it and keeps the application's colours, which its window and full-screen views share.
     /// </summary>
     public bool OwnColours { get; private set; }
+    internal ResourceDictionary CardResources => Panel.Resources;
     private double _ownAlpha = -1;
 
     public void UseOwnColours()
@@ -375,6 +377,9 @@ public partial class WidgetWindow : Window
             x = dx * Math.Max(1, Math.Round(dpi.DpiScaleX)) / dpi.DpiScaleX;
             y = dy * Math.Max(1, Math.Round(dpi.DpiScaleY)) / dpi.DpiScaleY;
         }
+        var shift = ConstrainPixelShift(new Vector(x, y));
+        x = shift.X;
+        y = shift.Y;
         if (x == _shiftX && y == _shiftY) return;
         double left = AnchorLeft + x, top = AnchorTop + y;
         _shiftX = x;
@@ -382,6 +387,9 @@ public partial class WidgetWindow : Window
         Left = left;
         Top = top;
     }
+
+    protected virtual Vector ConstrainPixelShift(Vector shift) => shift;
+    protected void RefreshPixelShift() => StepShift();
 
     /// <summary>
     /// Dims the content (not the panel) once nothing has needed the eye for a while. Fading content into
@@ -403,7 +411,9 @@ public partial class WidgetWindow : Window
         if (InWindow)
         {
             Reveal();
-            _host?.Activate();
+            // Held back over a fullscreen game: it comes on screen when the hold ends; making it the window in front
+            // now would take the keyboard from the game for a window nobody sees.
+            if (_host != null && !TopmostKeeper.IsHeld(_host)) _host.Activate();
             return;
         }
         if (!IsVisible) Show();
@@ -491,6 +501,7 @@ public partial class WidgetWindow : Window
 
         SetExpanded(_expanded); // also re-renders a live sample
         if (_last == null) ShowDisconnected(null);
+        RenderMsiPsu();
     }
 
     /// <summary>Whether the Clear button may appear at all (the user allowed it in Settings).</summary>

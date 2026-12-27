@@ -1,0 +1,66 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    AmpTray's in-game overlay window: a small program that only draws the lines AmpTray hands it (shared memory) in a
+    click-through window above a full-screen game. It never opens the WireView or the GPU. Its manifest asks for
+    uiAccess, which Windows gives only to a signed program under Program Files: the installer signs it on the user's PC
+    (AmpTray.exe /sign-overlay).
+
+    It is compiled to machine code (NativeAOT) and has no .NET runtime to start: Windows runs a uiAccess program with
+    more rights than the program that started it, and the ordinary runtime would load code named in the user's
+    environment (DOTNET_STARTUP_HOOKS, a profiler, a GC) into it. So: no WPF, no WinForms, nothing loaded at run time
+    but Windows' own DLLs from System32. build\build.ps1 publishes it and copies the one exe into AmpTray's folder.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>AmpTray.Overlay</AssemblyName>
+    <RootNamespace>AmpTray.OverlayApp</RootNamespace>
+    <ApplicationIcon>..\AmpTray\Assets\app.ico</ApplicationIcon>
+    <StartupObject>AmpTray.OverlayApp.Program</StartupObject>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    <DebugType>none</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+
+    <PublishAot>true</PublishAot>
+    <SelfContained>true</SelfContained>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <StackTraceSupport>false</StackTraceSupport>
+    <DebuggerSupport>false</DebuggerSupport>
+    <!-- Both are the defaults; said out loud because each would let something outside into the process: a GC named
+         in DOTNET_GCName / DOTNET_GCPath, and tracing switched on from the environment. -->
+    <IlcStandaloneGCSupport>false</IlcStandaloneGCSupport>
+    <EventSourceSupport>false</EventSourceSupport>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <AutoreleasePoolSupport>false</AutoreleasePoolSupport>
+  </PropertyGroup>
+
+  <!-- The shared memory's layout and the placement rules are defined once, in Core; these files have no other needs. -->
+  <ItemGroup>
+    <Compile Include="..\AmpTray.Core\Overlay\OverlayLine.cs" Link="Core\OverlayLine.cs" />
+    <Compile Include="..\AmpTray.Core\Overlay\OverlayWindowMemory.cs" Link="Core\OverlayWindowMemory.cs" />
+    <Compile Include="..\AmpTray.Core\Overlay\OverlayWindowPlacement.cs" Link="Core\OverlayWindowPlacement.cs" />
+  </ItemGroup>
+
+  <!-- The version comes from build.ps1 / CI (-p:Version), as for the main app. -->
+  <PropertyGroup>
+    <Product>AmpTray for WireView Pro II</Product>
+    <AssemblyTitle>AmpTray in-game overlay</AssemblyTitle>
+    <Authors>borexola</Authors>
+    <Company>borexola</Company>
+    <Copyright>Copyright © borexola</Copyright>
+    <Description>Draws AmpTray's readings above full-screen games. Shows only what AmpTray gives it; reads no device.</Description>
+    <RepositoryUrl>https://github.com/borexola/AmpTray</RepositoryUrl>
+  </PropertyGroup>
+
+</Project>

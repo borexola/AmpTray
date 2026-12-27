@@ -28,6 +28,16 @@
                 <c:FlowLines Name="BodyLines" Brush="{DynamicResource DividerBrush}" />
                 <c:FlowPanel Name="Body" Margin="14,12,14,12">
                     <StackPanel Name="TopSection">
+                    <Grid Name="FpsStrip" IsVisible="False" Margin="0,0,0,10" ColumnDefinitions="*,Auto">
+                        <TextBlock Name="FpsApplication" FontSize="10.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource TextSecondary}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Name="FpsValue" Text="n/a" FontSize="18" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource GraphBrush}" VerticalAlignment="Center" />
+                            <TextBlock Text="FPS" FontSize="10" Foreground="{DynamicResource TextMuted}"
+                                       VerticalAlignment="Center" Margin="5,0,0,0" />
+                        </StackPanel>
+                    </Grid>
                     <!-- GPU temperatures (NVIDIA); shown whenever an NVIDIA GPU is present -->
                     <Grid Name="GpuStrip" IsVisible="False" Margin="0,0,0,10" ColumnDefinitions="*,Auto">
                         <TextBlock Name="GpuName" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"

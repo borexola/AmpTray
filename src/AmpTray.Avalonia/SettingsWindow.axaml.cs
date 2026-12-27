@@ -303,6 +303,7 @@ public partial class SettingsWindow : Window
 
         Header(Loc.T("Top bar"), Loc.T("Shown in both views when an NVIDIA GPU is present."));
         Toggle(Loc.T("GPU temperature at the top"), Loc.T("Gauge with the GPU (and memory) temperature next to the GPU name"), () => _s.ShowGpuTemp, v => _s.ShowGpuTemp = v);
+        LinuxFpsRow();
 
         Header(Loc.T("View"), null);
         Segmented(Loc.T("Layout"), new[] { (Loc.T("Compact"), false), (Loc.T("Expanded"), true) }, () => _s.Expanded, v => _s.Expanded = v);
@@ -316,7 +317,7 @@ public partial class SettingsWindow : Window
     // ===== Cards mode: a page per card =====
     // With more than one GPU, or any card besides card 1, the navigation lists one page per card in place of
     // "Panels": what the card is (GPU, WireView) and how its widget looks. With one card the pages are as they always were.
-    // Card 1 is the settings' own GPU and meter (what the tray icon, the window and full screen follow); GPUs are kept by
+    // Card 1 is the settings' own GPU and meter; the tray can follow another card's meter. GPUs are kept by
     // UUID, meters by USB serial. A card always has a GPU or a meter, and no two cards have the same GPU or meter.
 
     /// <summary>Page keys of the cards: this prefix alone is card 1, with a card's id after it another card.</summary>
@@ -448,7 +449,7 @@ public partial class SettingsWindow : Window
         var add = Pill("+ " + Loc.T("Add card"), AddCard);
         add.Margin = new Thickness(0, 12, 0, 0);
         Page.Children.Add(add);
-        Note(Loc.T("A card is a GPU and the WireView on its power cable. Card 1 is the one the tray icon, the window and full screen follow; every card gets the same alerts, shutdown rules and logging."));
+        Note(Loc.T("A card is a GPU and the WireView on its power cable. The tray icon follows the first connected WireView; every card gets the same alerts, shutdown rules and logging."));
     }
 
     /// <summary>"Add card" in the navigation: the new card looks like card 1 does now, and its page opens.</summary>
@@ -470,7 +471,7 @@ public partial class SettingsWindow : Window
         var gpus = _gpus;
         var meters = _meters;
         bool first = card == null;
-        Header(NavTitle(_current), Loc.T("A card is a GPU and the WireView on its power cable. Card 1 is the one the tray icon, the window and full screen follow; every card gets the same alerts, shutdown rules and logging.")
+        Header(NavTitle(_current), Loc.T("A card is a GPU and the WireView on its power cable. The tray icon follows the first connected WireView; every card gets the same alerts, shutdown rules and logging.")
             + " " + Loc.T("A card without a WireView is watched for its GPU readings; one without a GPU for its WireView's."));
         var heading = (TextBlock)Page.Children[0];
 
@@ -542,6 +543,7 @@ public partial class SettingsWindow : Window
 
         Header(Loc.T("Top bar"), Loc.T("Shown in both views when an NVIDIA GPU is present."));
         Toggle(Loc.T("GPU temperature at the top"), Loc.T("Gauge with the GPU (and memory) temperature next to the GPU name"), () => look.ShowGpuTemp, v => look.ShowGpuTemp = v);
+        if (first) LinuxFpsRow();
 
         Header(Loc.T("View"), null);
         Segmented(Loc.T("Layout"), new[] { (Loc.T("Compact"), false), (Loc.T("Expanded"), true) },
@@ -1580,6 +1582,17 @@ public partial class SettingsWindow : Window
             Margin = new Thickness(0, Page.Children.Count == 0 ? 6 : 18, 0, description == null ? 6 : 2),
         });
         if (description != null) Note(description, bottom: 8);
+    }
+
+    private void LinuxFpsRow()
+    {
+        Header(Loc.T("Automatic FPS"), null);
+        Toggle(Loc.T("Vulkan FPS"), Loc.T("Load AmpTray's counter automatically in compatible games. No launch options or in-game overlay."),
+            () => _s.LinuxVulkanFps, v => _s.LinuxVulkanFps = v);
+        var status = new TextBlock { Text = _host.LinuxFpsStatus, FontSize = 11, TextWrapping = TextWrapping.Wrap };
+        Ref(status, TextBlock.ForegroundProperty, "TextSecondary");
+        Page.Children.Add(status);
+        _syncs.Add(() => status.Text = _host.LinuxFpsStatus);
     }
 
     private void Note(string text, double bottom = 4)

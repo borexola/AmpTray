@@ -12,6 +12,7 @@ public sealed class Settings : IWidgetLook
     public double? Left { get; set; }
     public double? Top { get; set; }
     public bool Topmost { get; set; } = true;
+    public bool HideInFullscreen { get; set; }      // Windows: every widget is held back while a fullscreen program is in front (issue #12)
     public bool ClickThrough { get; set; }
     public double Opacity { get; set; } = 1.0;      // 0.05 .. 1.0
     public bool OpaqueOnHover { get; set; } = true; // fade back to 100 % while the mouse is over the widget
@@ -49,9 +50,12 @@ public sealed class Settings : IWidgetLook
     /// <summary>Off: the expanded view shows every panel. On: in a window or on a full screen it shows the chosen ones, which leaves the rest more room.</summary>
     public bool ExpandedUsesPanelChoices { get; set; }
     public bool ShowFps { get; set; } = true;      // top bar: FPS counter (needs the background service)
+    public bool LinuxVulkanFps { get; set; }        // opt-in per-user automatic Vulkan layer; no service needed
     public int GpuIndex { get; set; } // which NVIDIA GPU, when there are several and none is chosen by GpuId
     public string GpuId { get; set; } = ""; // NVML UUID of the GPU chosen in Settings; "" = the one at GpuIndex
     public string WireViewSerial { get; set; } = ""; // USB serial of the main card's WireView; "" = any meter no other card claims
+    /// <summary>Windows-only, explicitly consented PSU telemetry; independent of WireView and service rules.</summary>
+    public Psu.MsiPsuSettings MsiPsu { get; set; } = new();
     /// <summary>Cards besides the main one; each gets the same rules, alerts and logging.</summary>
     public List<CardSettings> ExtraCards { get; set; } = new();
     /// <summary>
@@ -61,7 +65,10 @@ public sealed class Settings : IWidgetLook
     public bool MainWidgetShown { get; set; } = true;
     /// <summary>Whether card 1's widget may be on screen: always while no other card shows a widget, so that at least one widget is on.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool MainWidgetShows => MainWidgetShown || ExtraCards == null || !ExtraCards.Any(c => c.Shows);
+    public bool MainWidgetShows => MainWidgetShown || !(ExtraCards?.Any(c => c.Shows) == true || PsuWidgetAvailable);
+    /// <summary>UI-only: a consented, detected PSU card is enabled for display. Never trusted from a settings file.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool PsuWidgetAvailable { get; set; }
     /// <summary>Whether card 1's widget is to be on screen now: AmpTray is shown, and so is card 1's widget.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool MainWidgetOnScreen => Visible && MainWidgetShows;
@@ -106,6 +113,9 @@ public sealed class Settings : IWidgetLook
     public bool OverlayTemp { get; set; } = true;               // hottest WireView temperature
     public bool OverlayGpuTemp { get; set; } = true;
     public const string OverlayWiresMax = "max", OverlayWiresAll = "all";
+    // What draws it: "rtss" = RivaTuner; "window" = AmpTray's own overlay window (experimental; needs the installer's overlay option).
+    public string OverlayMode { get; set; } = OverlayModeRtss;
+    public const string OverlayModeRtss = "rtss", OverlayModeWindow = "window";
 
     public const double MinOpacity = 0.05;
     public const double MinTextScale = 0.7, MaxTextScale = 1.5;
@@ -183,6 +193,8 @@ public sealed class Settings : IWidgetLook
         // A hand-edited file can null out nested objects; never let that crash startup.
         s.CustomColors ??= new ThemeColors();
         s.Shutdown ??= new ShutdownSettings();
+        s.MsiPsu ??= new Psu.MsiPsuSettings();
+        s.MsiPsu.Normalize();
         s.CustomAlerts = AlertRule.Normalize(s.CustomAlerts);
         if (string.IsNullOrWhiteSpace(s.LogFolder)) s.LogFolder = DefaultLogFolder;
         s.PollMs = Math.Clamp(s.PollMs, 250, 5000);
@@ -197,7 +209,9 @@ public sealed class Settings : IWidgetLook
         s.ExtraCards = CardSettings.Normalize(s.ExtraCards, s.WireViewSerial);
         // At least one widget is always on: with no other card showing one, card 1's is back on, for good (left off, it
         // would hide itself again when another card's widget is switched on later).
-        if (!s.ExtraCards.Any(c => c.Shows)) s.MainWidgetShown = true;
+        // Preserve a PSU-only preference across restart. The UI must confirm device presence before it
+        // may conceal card 1; MainWidgetShows still falls back to it until that confirmation.
+        if (!s.ExtraCards.Any(c => c.Shows) && !(s.MsiPsu.CanMonitor && s.MsiPsu.ShowPanel)) s.MainWidgetShown = true;
         s.FillCardLooks(); // after the clamps above: a card saved before looks existed takes card 1's, as it was drawn until now
         s.LogIntervalSeconds = Math.Max(0, s.LogIntervalSeconds);
         s.View = Ui.ViewModes.Normalize(s.View);
@@ -205,6 +219,7 @@ public sealed class Settings : IWidgetLook
         s.ToggleHotkey = Ui.HotkeyCombo.Normalize(s.ToggleHotkey, OperatingSystem.IsWindows());
         s.HotkeyRequest = Math.Max(0, s.HotkeyRequest);
         s.OverlayWires = s.OverlayWires == OverlayWiresAll ? OverlayWiresAll : OverlayWiresMax;
+        s.OverlayMode = s.OverlayMode == OverlayModeWindow ? OverlayModeWindow : OverlayModeRtss;
         s.WindowWidth = double.IsFinite(s.WindowWidth) ? Math.Clamp(s.WindowWidth, MinWindowWidth, 20000) : 960;
         s.WindowHeight = double.IsFinite(s.WindowHeight) ? Math.Clamp(s.WindowHeight, MinWindowHeight, 20000) : 540;
         if (s.WindowLeft is double wl && !double.IsFinite(wl)) s.WindowLeft = null;

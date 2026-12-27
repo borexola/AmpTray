@@ -38,6 +38,9 @@ public partial class App : System.Windows.Application, ISettingsHost
     private Ui.HotkeyController? _hotkey;
     // In-game overlay (RivaTuner Statistics Server): written by a timer while it is on, whether or not the widget is shown.
     private readonly Overlay.RtssOverlay _overlay = new();
+    // The same text in AmpTray's own overlay window instead (Settings.OverlayMode "window").
+    private readonly Platform.OverlayWindowHost _overlayWindow = new();
+    private bool _overlayInWindow; // what draws the overlay while it is on
     private DispatcherTimer? _overlayTimer;
     private bool _overlayOn, _overlayChecked;
     private volatile bool _overlayClosed;
@@ -91,6 +94,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     /// <summary>The main card's GPU name as last seen, so its label does not change while the GPU is briefly away.</summary>
     private string? _mainGpuName;
     private bool _shutdownIssued, _mutexWarned, _deferredToService;
+    private bool _cancellingAll; // CancelPendingShutdown is closing the countdown: the service has been told already
     private DateTime _shutdownRetryNotBefore = DateTime.MinValue;
     private Forms.ToolStripMenuItem? _armItem, _cancelShutdownItem;
     private string _iconKey = "";
@@ -118,6 +122,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             }
             catch (ObjectDisposedException) { }
         }) { IsBackground = true, Name = "Show signal" }.Start();
+        TopmostKeeper.HoldChanged += OnHoldChanged;
 
         // A crash on any thread: log it, record it, and let a fresh copy take over (see CrashRecovery).
         AppDomain.CurrentDomain.UnhandledException += (_, ex) => CrashRecovery.Handle(ex.ExceptionObject as Exception, "background", ReleaseSingleInstance);
@@ -205,7 +210,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             _settings.Save();
         };
         _window.ViewRequested += SetView;
-        _window.HiddenByUser += () => { _settings.Visible = false; _settings.Save(); ShowCardWidgets(); RefreshMenu(); };
+        _window.HiddenByUser += () => { _settings.Visible = false; _settings.Save(); ShowCardWidgets(); ShowMsiPsu(); RefreshMenu(); };
         _window.ExpandToggleRequested += () => { _settings.Expanded = !_settings.Expanded; ApplySettings(); };
         _window.SettingsRequested += OpenSettings;
         _window.AcknowledgeRequested += Acknowledge;
@@ -245,6 +250,12 @@ public partial class App : System.Windows.Application, ISettingsHost
         // Our text must not stay in games after AmpTray has gone, however it goes.
         AppDomain.CurrentDomain.ProcessExit += (_, _) => CloseOverlay();
 
+        // Should the service's shared readings be there but refuse to open, Settings → Logs says so
+        // (a service that publishes there writes no files, so nothing else would tell). Set before
+        // the first read is asked for, and written from another thread: the reader does not wait for a log.
+        SharedPublication.OpenRefused = (which, error) => System.Threading.Tasks.Task.Run(() => AppLog.Warn("service", "shared-readings",
+            "The background service's readings are in shared memory but could not be opened; they may be missing",
+            ("readings", which == 1 ? "fps" : "psu"), ("error", error)));
         ApplySettings();
         if (_settings.MainWidgetOnScreen) _window.Reveal();
         _ = _hotkey.StartAsync();
@@ -254,8 +265,12 @@ public partial class App : System.Windows.Application, ISettingsHost
         if (_settings.CheckUpdates) _ = CheckForUpdatesAsync();
 
         // FPS comes from the background service's fps.json; show the foreground process, else the busiest one.
+        // The file is read on a thread of its own: this timer asks for a read and the result is shown
+        // when it arrives. Reading it here froze the whole widget for as long as the file system took.
+        var showFps = new UiPost(Dispatcher, UpdateFps);
+        _fpsReader.Updated += showFps.Post;
         _fpsTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(Math.Max(250, _settings.PollMs)) };
-        _fpsTimer.Tick += (_, _) => UpdateFps();
+        _fpsTimer.Tick += (_, _) => OnFpsTick();
         _fpsTimer.Start();
 
         // Startup allocations (XAML parsing, JIT, first samples) are done after a few seconds: hand the pages back.
@@ -274,6 +289,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     {
         _window?.ApplyLanguage();
         foreach (var win in _cardWidgets.Values) win.ApplyLanguage();
+        _msiPsuWindow?.ApplyLanguage();
         ApplyMenuTexts();
         UpdateRecording();
         _iconKey = "";
@@ -282,6 +298,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         {
             _window?.ShowAlert(_alertMessage, _settings.FlashWidget);
             foreach (var win in _cardWidgets.Values) win.ShowAlert(_alertMessage, _settings.FlashWidget);
+            _msiPsuWindow?.ShowAlert(_alertMessage, _settings.FlashWidget);
         }
         RefreshMenu(); // the "Show {card}" items
     }
@@ -307,6 +324,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         {
             if (_alerting) StartAlert(_alertMessage, raise: false); // re-cover the monitors
             _window?.ScreensChanged(); // a full-screen view follows its screen
+            _msiPsuWindow?.QueueFit();
         });
 
     private void ResetShutdownTimers(string why)
@@ -314,16 +332,18 @@ public partial class App : System.Windows.Application, ISettingsHost
         bool hadSomething = _pending.Count > 0 || _countdown != null;
         _shutdown.Reset();
         _customAlerts.Reset(); // time spent asleep counts for an alert no more than for a shutdown
+        _psuProtection.Reset();
         foreach (var w in _extras) { w.Rules.Reset(); w.Alerts.Reset(); }
         _pending = Array.Empty<PendingRule>();
         _window?.ShowShutdownPending(null, 0);
         foreach (var win in _cardWidgets.Values) win.ShowShutdownPending(null, 0);
+        _msiPsuWindow?.ShowShutdownPending(null, 0);
         _countdown?.Abort();
         _countdown = null;
         if (hadSomething)
         {
             PcShutdown.Log(_settings.LogFolder, $"Shutdown timers reset: {why}");
-            AppLog.Info("shutdown", "reset", "Shutdown timers reset: " + why);
+            PcShutdown.LogEventLater(() => AppLog.Info("shutdown", "reset", "Shutdown timers reset: " + why));
         }
         RefreshMenu();
     }
@@ -338,17 +358,33 @@ public partial class App : System.Windows.Application, ISettingsHost
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out Native.RECT rect);
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
+    private readonly LatestValue<FpsSnapshot?> _fpsReader = new(FpsSnapshot.TryRead, "FPS snapshot");
     private FpsSnapshot? _lastFpsSnapshot;
     private DateTime _lastFpsSnapshotAt;
     private int _lastFpsPid;
     private DateTime _lastFpsPickAt;
 
+    private bool FpsWanted => _window != null && (_window.Shown || _msiPsuWindow?.Shown == true) && _settings.ShowFps;
+
+    private void OnFpsTick()
+    {
+        // Keeps the answer to "is the service running" fresh for whoever needs it next (the shutdown
+        // rules, the PSU card), so that an old answer can only mean the question itself is stuck.
+        ServiceManager.RunningLastKnown();
+        if (!FpsWanted) return;
+        // A read still running from an earlier tick (a slow or blocked file): show what there is,
+        // so that it goes to n/a as it ages instead of standing still.
+        if (!_fpsReader.Request()) UpdateFps();
+    }
+
     private void UpdateFps()
     {
-        if (_window == null || !_window.Shown || !_settings.ShowFps) return;
+        if (!FpsWanted || _window == null) return;
 
-        // Keep the previous snapshot for a moment if this read failed (file being replaced by the service).
-        var snap = FpsSnapshot.TryRead();
+        // The latest snapshot the background reader got, judged for age here, when it is shown.
+        // Keep the previous one for a moment if a read failed (file being replaced by the service).
+        FpsSnapshot? snap = _fpsReader.TryGet(out var read, out _) ? read : null;
+        if (snap is { IsStale: true }) snap = null;
         if (snap != null) { _lastFpsSnapshot = snap; _lastFpsSnapshotAt = DateTime.UtcNow; }
         else if (_lastFpsSnapshot != null && (DateTime.UtcNow - _lastFpsSnapshotAt).TotalSeconds < 3) snap = _lastFpsSnapshot;
 
@@ -378,10 +414,12 @@ public partial class App : System.Windows.Application, ISettingsHost
         if (pick != null) { _lastFpsPid = pick.Pid; _lastFpsPickAt = DateTime.UtcNow; }
         _window.ShowFps(pick?.Fps, pick?.Name, snap != null || ServiceManager.IsRunningCached());
         foreach (var win in _cardWidgets.Values) win.ShowFps(pick?.Fps, pick?.Name, snap != null || ServiceManager.IsRunningCached());
+        _msiPsuWindow?.ShowFps(pick?.Fps, pick?.Name, snap != null || ServiceManager.IsRunningCached());
         FpsDebug(snap, pick);
     }
 
     private DateTime _fpsDebugAt;
+    private int _fpsDebugWriting;
 
     /// <summary>When the counter shows n/a although the service reports presenters, note why (every 10 s) in fps_debug.log.</summary>
     private void FpsDebug(FpsSnapshot? snap, FpsEntry? pick)
@@ -393,11 +431,28 @@ public partial class App : System.Windows.Application, ISettingsHost
         {
             var fgWindow = GetForegroundWindow();
             GetWindowThreadProcessId(fgWindow, out uint fg);
-            string fgName;
-            try { using var p = System.Diagnostics.Process.GetProcessById((int)fg); fgName = p.ProcessName; } catch { fgName = "?"; }
             string top = string.Join(", ", snap.Processes.Take(4).Select(e => $"{e.Name}[{e.Pid}]:{e.Fps:0}"));
-            File.AppendAllText(Path.Combine(Settings.AppDataFolder, "fps_debug.log"),
-                $"{DateTime.Now:HH:mm:ss}  n/a  foreground={fgName}[{fg}] monitor='{_settings.Monitor}' snapshotAge={(DateTime.Now - snap.Timestamp).TotalSeconds:0.0}s top={top}{Environment.NewLine}");
+            string monitor = _settings.Monitor;
+            string when = DateTime.Now.ToString("HH:mm:ss");
+            string age = (DateTime.Now - snap.Timestamp).TotalSeconds.ToString("0.0");
+            // Looking up a process and appending to a file can both wait on the system: not on this thread.
+            // One note at a time; while one is stuck, later ones are dropped.
+            if (Interlocked.Exchange(ref _fpsDebugWriting, 1) != 0) return;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    string fgName;
+                    try { using var p = System.Diagnostics.Process.GetProcessById((int)fg); fgName = p.ProcessName; } catch { fgName = "?"; }
+                    File.AppendAllText(Path.Combine(Settings.AppDataFolder, "fps_debug.log"),
+                        $"{when}  n/a  foreground={fgName}[{fg}] monitor='{monitor}' snapshotAge={age}s top={top}{Environment.NewLine}");
+                }
+                catch
+                {
+                    // Diagnostics only.
+                }
+                finally { Volatile.Write(ref _fpsDebugWriting, 0); }
+            });
         }
         catch
         {
@@ -495,11 +550,20 @@ public partial class App : System.Windows.Application, ISettingsHost
 
     protected override void OnExit(ExitEventArgs e)
     {
-        AppLog.Info("app", "exit", "AmpTray exiting", ("code", e.ApplicationExitCode));
+        // A Cancel clicked just before Exit still has to reach the service; briefly, and never for long.
+        ServiceStandDown.Finish(TimeSpan.FromSeconds(1));
+        // Behind the shutdown entries still queued, and through their writer: written directly, this
+        // line would wait without a bound for an entry of theirs that is stuck in the event log.
+        int exitCode = e.ApplicationExitCode;
+        PcShutdown.LogEventLater(() => AppLog.Info("app", "exit", "AmpTray exiting", ("code", exitCode)));
+        PcShutdown.FlushEvents(TimeSpan.FromMilliseconds(500));
+        TopmostKeeper.StopUrgentRecovery();
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         SystemEvents.TimeChanged -= OnTimeChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         _hotkey?.Dispose();
+        CloseMsiPsu();
+        _fpsReader.Dispose();
         CloseOverlay();
         _poller?.Dispose();
         _gpu?.Dispose();
@@ -532,11 +596,16 @@ public partial class App : System.Windows.Application, ISettingsHost
         // "Always on top" (card 1's) also decides whether the widget, fault flash and countdown are pushed back above games.
         // Another card's widget that is on top is kept there on its own account (TopmostKeeper.Register, always).
         TopmostKeeper.Enabled = s.Topmost;
+        // Over a fullscreen game the widgets are held back (issue #12): always in exclusive fullscreen, and with this
+        // setting for any fullscreen program in front. An alert that brings the widget to the front is never held.
+        TopmostKeeper.HideInFullscreen = s.HideInFullscreen;
+        TopmostKeeper.AlertInFront = _alerting && s.BringToFront;
         _window.SetTopmost(s.Topmost);
         // Card 1's "Show widget" switched, or the last other card gone: its widget follows, the others stay as they are.
         // At least one widget is always on: no other card shows one (the last was switched off or removed), so card 1's
         // switch goes back on for good, here, before any widget is shown or hidden.
-        if (!s.ExtraCards.Any(c => c.Shows)) s.MainWidgetShown = true;
+        ApplyMsiPsu(); // presence must be confirmed before a PSU-only choice can hide card 1
+        if (!s.ExtraCards.Any(c => c.Shows) && !s.PsuWidgetAvailable) s.MainWidgetShown = true;
         bool mainShows = s.MainWidgetShows;
         if (_mainShows is { } before && before != mainShows)
         {
@@ -593,16 +662,17 @@ public partial class App : System.Windows.Application, ISettingsHost
 
         if (_alerting) StartAlert(_alertMessage, raise: false); // re-run with the new alert options
 
-        var rules = ShutdownMonitor.ActiveRuleDescriptions(s.Shutdown).ToList();
-        _window.SetShutdownArmed(s.Shutdown.Enabled, rules.Count == 0 ? Loc.T("(no rules enabled)") : string.Join("\n", rules));
+        _window.SetShutdownArmed(s.Shutdown.Enabled, ArmedRules());
         foreach (var win in _cardWidgets.Values) win.SetShutdownArmed(s.Shutdown.Enabled, ArmedRules());
         if (!s.Shutdown.Enabled)
         {
+            _psuProtection.ResetShutdown();
             _shutdown.Reset();
             foreach (var w in _extras) w.Rules.Reset();
             _pending = Array.Empty<PendingRule>();
             _window.ShowShutdownPending(null, 0);
             foreach (var win in _cardWidgets.Values) win.ShowShutdownPending(null, 0);
+            _msiPsuWindow?.ShowShutdownPending(null, 0);
             _countdown?.Abort();
             _countdown = null;
         }
@@ -629,10 +699,18 @@ public partial class App : System.Windows.Application, ISettingsHost
     }
 
     /// <summary>Live preview while the opacity slider is being dragged; the value is saved by ApplySettings afterwards.</summary>
-    public void PreviewOpacity() => ApplyOpacity();
+    public void PreviewOpacity()
+    {
+        ApplyOpacity();
+        if (_msiPsuWindow != null) _msiPsuWindow.SetOpacity(_settings.MsiPsu.Look.Opacity, _settings.MsiPsu.Look.OpaqueOnHover);
+    }
 
     /// <summary>Live preview while a text size slider is being dragged.</summary>
-    public void PreviewTextSize() => ApplyTextSize();
+    public void PreviewTextSize()
+    {
+        ApplyTextSize();
+        _msiPsuWindow?.SetTextScale(_settings.MsiPsu.Look.TextScale, 1);
+    }
 
     public (double Gain, bool FewerPanelsHelp)? WindowTextSize => _window?.WindowTextSize;
 
@@ -686,6 +764,17 @@ public partial class App : System.Windows.Application, ISettingsHost
 
     private void OpenSettings() => OpenSettings(null);
 
+    /// <summary>A hold over a fullscreen game began or ended: Settings belongs to the panel window again once that is back.</summary>
+    private void OnHoldChanged()
+    {
+        if (_settingsWindow != null) KeepInFront(_settingsWindow, activate: false); // the game keeps the keyboard
+        // A countdown opened while the panel was held belongs to nothing; with the panel back it must stay in front of
+        // it, whatever is clicked.
+        if (_window?.DialogOwner is { } owner)
+            foreach (var countdown in Windows.OfType<ShutdownCountdownWindow>().ToArray())
+                if (countdown.Owner == null && countdown.IsVisible) countdown.Owner = owner;
+    }
+
     private void OpenSettings(string? page)
     {
         if (_settingsWindow != null)
@@ -705,16 +794,28 @@ public partial class App : System.Windows.Application, ISettingsHost
     /// Keeps a dialog in front of the window or full-screen panel, which may be always on top and
     /// cover the whole screen: the dialog belongs to it, and is always on top whenever it is. (Being
     /// given an owner does not by itself lift a window that is already open above an always-on-top one.)
-    /// Over the floating widget it is an ordinary window again.
+    /// Floating cards also require the topmost band while any of them is always on top.
+    /// <paramref name="activate"/>: also make it the window in front, as when the user opened it or changed the view;
+    /// not when it only follows a hold over a game that began or ended.
     /// </summary>
-    private void KeepInFront(Window dialog)
+    private void KeepInFront(Window dialog, bool activate = true)
     {
-        var owner = _window?.DialogOwner;
-        bool top = owner is { Topmost: true };
-        if (ReferenceEquals(dialog.Owner, owner) && dialog.Topmost == top) return;
-        dialog.Owner = owner;
-        dialog.Topmost = top;
-        if (owner != null && dialog.IsVisible) dialog.Activate();
+        // The panel is held back over a fullscreen game: the dialog was let go of (TopmostKeeper) and stays as it is,
+        // on top or not; it belongs to the panel again when the hold ends (OnHoldChanged).
+        if (_window?.DialogOwnerHeld == true) return;
+        var owner = _window?.DialogOwner ?? _msiPsuWindow?.DialogOwner;
+        bool top = owner is { Topmost: true } || Windows.OfType<Window>()
+            .Any(w => w is WidgetWindow or PanelWindow && w.IsVisible && w.WindowState != WindowState.Minimized
+                && w.Topmost && !TopmostKeeper.IsHeld(w));
+        if (!ReferenceEquals(dialog.Owner, owner)) dialog.Owner = owner;
+        if (dialog.Topmost != top) dialog.Topmost = top;
+        if (activate && (owner != null || top) && dialog.IsVisible)
+        {
+            // Another card can just have been shown above this one without changing its owner or band.
+            Native.SetWindowPos(new System.Windows.Interop.WindowInteropHelper(dialog).Handle,
+                top ? Native.HWND_TOPMOST : IntPtr.Zero, 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
+            dialog.Activate();
+        }
     }
 
     // ===== Device events (UI thread) =====
@@ -805,6 +906,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             _gpuHistory.Add(g.Timestamp, g.PowerW);
         }
         _window?.ShowGpu(g, _gpuStats);
+        _msiPsuWindow?.ShowGpu(g, _gpuStats);
         RecheckMainMeter(now: false);
         EvaluateShutdown(deviceFresh: false, gpuFresh: g != null);
         UpdateAlerts(deviceFresh: false, gpuFresh: g != null);
@@ -839,6 +941,7 @@ public partial class App : System.Windows.Application, ISettingsHost
                 if (port != null) AppLog.Info("device", "connected", $"WireView connected on {port} ({c.Label})", ("port", port), ("card", c.Card.Id));
                 else AppLog.Warn("device", "disconnected", $"WireView disconnected ({c.Label})", ("card", c.Card.Id));
                 if (port == null && _cardWidgets.TryGetValue(c, out var win)) win.ShowDisconnected(null);
+                UpdateTray(force: true);
             });
             w.Start();
             return w;
@@ -1135,6 +1238,8 @@ public partial class App : System.Windows.Application, ISettingsHost
     private string ArmedRules()
     {
         var rules = ShutdownMonitor.ActiveRuleDescriptions(_settings.Shutdown).ToList();
+        if (_settings.MsiPsu.CanMonitor)
+            rules.AddRange(_settings.MsiPsu.ShutdownRules.Where(r => r.Enabled).Select(r => r.Describe()));
         return rules.Count == 0 ? Loc.T("(no rules enabled)") : string.Join("\n", rules);
     }
 
@@ -1371,45 +1476,57 @@ public partial class App : System.Windows.Application, ISettingsHost
             }
             result = new ShutdownEvaluation(all, triggered);
         }
+        var psuState = MsiPsuState;
+        var psuResult = _psuProtection.EvaluateShutdown(psuState.Sample, now, _settings.MsiPsu, cfg.Enabled, psuState.Interruptions);
+        result = new ShutdownEvaluation(result.Pending.Concat(psuResult.Pending).ToList(), psuResult.Triggered ?? result.Triggered);
         _pending = result.Pending;
 
         var next = _pending.OrderBy(p => p.Remaining).FirstOrDefault();
         _window?.ShowShutdownPending(next, Math.Max(0, _pending.Count - 1));
         foreach (var win in _cardWidgets.Values) win.ShowShutdownPending(next, Math.Max(0, _pending.Count - 1));
+        _msiPsuWindow?.ShowShutdownPending(next, Math.Max(0, _pending.Count - 1));
 
         // Tell the user once when a rule starts counting down (matters when the widget is hidden).
         foreach (var p in _pending)
         {
             if (!_notifiedPending.Contains((p.Rule, p.Card)))
-                AppLog.Warn("shutdown", "pending", "Shutdown rule counting down: " + p.Condition, ("rule", p.Rule), ("remaining", p.Remaining.ToString(@"m\:ss")));
+            {
+                string remaining = p.Remaining.ToString(@"m\:ss");
+                PcShutdown.LogEventLater(() => AppLog.Warn("shutdown", "pending", "Shutdown rule counting down: " + p.Condition, ("rule", p.Rule), ("remaining", remaining)));
+            }
             if (_notifiedPending.Add((p.Rule, p.Card)) && _tray != null)
                 _tray.ShowBalloonTip(8000, Loc.T("Auto shutdown pending"),
                     p.Condition + ". " + Loc.F("The PC shuts down in {0} unless it clears.", ShutdownMonitor.Minutes(p.Remaining.TotalMinutes)) + " " +
                     Loc.T("Cancel from the widget or tray menu."), Forms.ToolTipIcon.Warning);
         }
         foreach (var r in _notifiedPending.Where(r => _pending.All(p => (p.Rule, p.Card) != r)).ToList())
-            AppLog.Info("shutdown", "cleared", "Shutdown rule no longer counting down", ("rule", r.Rule));
+            PcShutdown.LogEventLater(() => AppLog.Info("shutdown", "cleared", "Shutdown rule no longer counting down", ("rule", r.Rule)));
         _notifiedPending.RemoveWhere(r => _pending.All(p => (p.Rule, p.Card) != r));
 
         // Condition cleared during the on-screen countdown: stand down.
         if (_countdown != null && _countdownRule is { } cr && _pending.All(p => (p.Rule, p.Card) != cr))
         {
-            PcShutdown.Log(_settings.LogFolder, "Countdown aborted: condition cleared");
-            AppLog.Info("shutdown", "countdown-aborted", "Countdown aborted: condition cleared");
             _countdown.Abort();
             _countdown = null;
+            PcShutdown.Log(_settings.LogFolder, "Countdown aborted: condition cleared");
+            PcShutdown.LogEventLater(() => AppLog.Info("shutdown", "countdown-aborted", "Countdown aborted: condition cleared"));
         }
 
         if (result.Triggered != null && _countdown == null && !_shutdownIssued && now >= _shutdownRetryNotBefore)
         {
             // When the background service is running it issues the shutdown (it also covers the time
             // before sign-in); the widget keeps showing the banner and offers Cancel.
-            if (ServiceManager.IsRunningCached())
+            // Only an answer that says "running" and is recent hands it over. Before the first answer, or
+            // with the question itself stuck for half a minute, the widget acts: a second shutdown
+            // request is harmless, a missed one is not.
+            if (result.Triggered.Rule == ShutdownRule.Psu ? _psuFromService
+                : ServiceManager.RunningLastKnown(TimeSpan.FromSeconds(30)) == true)
             {
                 if (!_deferredToService)
                 {
                     PcShutdown.Log(_settings.LogFolder, "Rule triggered in the widget; the background service issues the shutdown");
-                    AppLog.Warn("shutdown", "deferred", "Rule triggered; the background service issues the shutdown", ("condition", result.Triggered.Condition));
+                    string condition = result.Triggered.Condition;
+                    PcShutdown.LogEventLater(() => AppLog.Warn("shutdown", "deferred", "Rule triggered; the background service issues the shutdown", ("condition", condition)));
                 }
                 _deferredToService = true;
             }
@@ -1429,7 +1546,7 @@ public partial class App : System.Windows.Application, ISettingsHost
     private void TriggerShutdown(PendingRule p)
     {
         var cfg = _settings.Shutdown;
-        string reason = $"{ShutdownMonitor.Describe(p.Rule, cfg)}: {p.Condition}";
+        string reason = p.Rule == ShutdownRule.Psu ? p.Condition : $"{ShutdownMonitor.Describe(p.Rule, cfg)}: {p.Condition}";
         string folder = _settings.LogFolder;
 
         if (cfg.CountdownSeconds <= 0)
@@ -1438,27 +1555,30 @@ public partial class App : System.Windows.Application, ISettingsHost
             return;
         }
 
-        PcShutdown.Log(folder, "Countdown started: " + reason);
-        AppLog.Warn("shutdown", "countdown", "Shutdown countdown started: " + reason, ("seconds", cfg.CountdownSeconds));
+        int seconds = cfg.CountdownSeconds;
         _countdownRule = (p.Rule, p.Card);
-        _countdown = new ShutdownCountdownWindow(reason, cfg.CountdownSeconds, test: false);
+        _countdown = new ShutdownCountdownWindow(reason, seconds, test: false);
         _countdown.Elapsed += () => { _countdown = null; Execute(reason); };
         _countdown.Cancelled += () =>
         {
+            // What stops the shutdown first; then what is shown; logging last (it may wait for a file).
             _countdown = null;
             SuppressRule(p);
-            StandDownService(); // in case the service started meanwhile and is timing the same rule
-            PcShutdown.Log(folder, "Cancelled by user: " + reason);
-            AppLog.Info("shutdown", "cancelled", "Shutdown cancelled by user: " + reason);
+            if (!_cancellingAll) StandDownService(); // in case the service started meanwhile and is timing the same rule
             RefreshMenu();
+            PcShutdown.Log(folder, "Cancelled by user: " + reason);
+            PcShutdown.LogEventLater(() => AppLog.Info("shutdown", "cancelled", "Shutdown cancelled by user: " + reason));
         };
         _countdown.Owner = _window?.DialogOwner; // in front of a full-screen panel, whatever is clicked
         _countdown.Show();
+        // The countdown is on screen and running before anything is written about it.
+        PcShutdown.Log(folder, "Countdown started: " + reason);
+        PcShutdown.LogEventLater(() => AppLog.Warn("shutdown", "countdown", "Shutdown countdown started: " + reason, ("seconds", seconds)));
 
         void Execute(string why)
         {
             _shutdownIssued = true;
-            AppLog.Error("shutdown", "executed", "Shutting down the PC: " + why);
+            PcShutdown.LogEventLater(() => AppLog.Error("shutdown", "executed", "Shutting down the PC: " + why));
             bool started = PcShutdown.Execute(why, folder, message => Dispatcher.BeginInvoke(() => OnShutdownFailed(message)));
             if (!started) OnShutdownFailed("shutdown.exe could not be started.");
         }
@@ -1467,14 +1587,15 @@ public partial class App : System.Windows.Application, ISettingsHost
     /// <summary>Stops one rule on the card it is on until its condition clears.</summary>
     private void SuppressRule(PendingRule p)
     {
-        if (p.Card.Length == 0) _shutdown.Suppress(new[] { p.Rule });
+        if (p.Rule == ShutdownRule.Psu) _psuProtection.Suppress(p.Card);
+        else if (p.Card.Length == 0) _shutdown.Suppress(new[] { p.Rule });
         else _extras.FirstOrDefault(w => w.Card.Id == p.Card)?.Rules.Suppress(new[] { p.Rule });
     }
 
     /// <summary>Windows refused (e.g. a restart is already scheduled): warn, and try again in a minute if the rule still holds.</summary>
     private void OnShutdownFailed(string message)
     {
-        AppLog.Error("shutdown", "failed", "Shutdown command failed: " + message);
+        PcShutdown.LogEventLater(() => AppLog.Error("shutdown", "failed", "Shutdown command failed: " + message));
         _shutdownIssued = false;
         _shutdownRetryNotBefore = DateTime.Now.AddSeconds(60);
         _tray?.ShowBalloonTip(10000, Loc.T("Auto shutdown FAILED"), message + " " + Loc.T("Retrying in 60 s if the condition persists."), Forms.ToolTipIcon.Error);
@@ -1485,41 +1606,52 @@ public partial class App : System.Windows.Application, ISettingsHost
         bool hadSomething = _pending.Count > 0 || _countdown != null || _deferredToService;
         // Every rule that is timing here, including one in a brief dip that is not shown as pending.
         var rules = _shutdown.SuppressActive().Union(_pending.Where(p => p.Card.Length == 0).Select(p => p.Rule)).ToList();
+        _psuProtection.Suppress(now: DateTime.Now);
         _shutdown.Suppress(rules);
         foreach (var w in _extras)
             w.Rules.Suppress(w.Rules.SuppressActive().Union(_pending.Where(p => p.Card == w.Card.Id).Select(p => p.Rule)).ToList());
-        if (hadSomething)
-        {
-            PcShutdown.Log(_settings.LogFolder, "Pending shutdown cancelled by user: " + string.Join("; ", _pending.Select(p => p.Condition)));
-            AppLog.Info("shutdown", "cancelled", "Pending shutdown cancelled by user", ("conditions", string.Join("; ", _pending.Select(p => p.Condition))));
-        }
+        // The service first, before anything here that could wait: it may be seconds from shutting down.
+        StandDownService();
+        string conditions = string.Join("; ", _pending.Select(p => p.Condition));
         _pending = Array.Empty<PendingRule>();
         _notifiedPending.Clear();
         _deferredToService = false;
         _window?.ShowShutdownPending(null, 0);
         foreach (var win in _cardWidgets.Values) win.ShowShutdownPending(null, 0);
-        _countdown?.Close(); // raises Cancelled, which suppresses the triggering rule too
-        if (hadSomething || ServiceManager.IsInstalled()) StandDownService();
+        _msiPsuWindow?.ShowShutdownPending(null, 0);
+        _cancellingAll = true; // the service was told above; Cancelled need not tell it again
+        try { _countdown?.Close(); } // raises Cancelled, which suppresses the triggering rule too
+        finally { _cancellingAll = false; }
         RefreshMenu();
+        // Logging last: what was cancelled is cancelled and shown as such before a file is waited for.
+        if (hadSomething)
+        {
+            PcShutdown.Log(_settings.LogFolder, "Pending shutdown cancelled by user: " + conditions);
+            PcShutdown.LogEventLater(() => AppLog.Info("shutdown", "cancelled", "Pending shutdown cancelled by user", ("conditions", conditions)));
+        }
     }
 
     /// <summary>
     /// The background service evaluates the same rules on its own and would still shut the PC down:
     /// tell it to pause its active rules, and call off anything already scheduled with shutdown /t N.
     /// </summary>
-    private static void StandDownService()
-    {
-        // Without the service nothing of ours is ever scheduled (the widget uses /t 0), so leave other shutdowns alone.
-        if (!ServiceManager.IsInstalled()) return;
-        ServiceSettings.RequestCancel();
-        System.Threading.Tasks.Task.Run(PcShutdown.Abort);
-    }
+    /// <remarks>
+    /// Never waits: the cancel flag, the question "is the service installed" and the abort run on
+    /// background threads (<see cref="ServiceStandDown"/>). Asked on this thread, a service controller
+    /// or a file that did not answer left the Cancel click unprocessed while the shutdown went ahead.
+    /// </remarks>
+    private static void StandDownService() =>
+        // Without the service nothing of ours is ever scheduled (the widget uses /t 0), so other shutdowns
+        // are left alone: whether it is installed is asked every time, in the background.
+        ServiceStandDown.Begin(ServiceManager.IsInstalled);
 
     public void TestShutdown()
     {
         if (_countdown != null) return;
         var cfg = _settings.Shutdown;
         var rules = ShutdownMonitor.ActiveRuleDescriptions(cfg).ToList();
+        if (_settings.MsiPsu.CanMonitor)
+            rules.AddRange(_settings.MsiPsu.ShutdownRules.Where(r => r.Enabled).Select(r => r.Describe()));
         string what = cfg.CountdownSeconds <= 0
             ? Loc.T("With your settings Windows would shut down immediately, with no countdown.")
             : Loc.F("With your settings this countdown would run for {0} s.", cfg.CountdownSeconds);
@@ -1582,6 +1714,8 @@ public partial class App : System.Windows.Application, ISettingsHost
             win.SetAlertedTemps(AlertMonitor.AlertedTemps(own, _settings.CustomAlerts, w.Last));
         }
         _raised = _extras.Count == 0 ? mine : mine.Concat(perCard.SelectMany(p => p.Raised)).ToList();
+        var psuState = MsiPsuState;
+        _raised = _raised.Concat(_psuProtection.EvaluateAlerts(psuState.Sample, now, _settings.MsiPsu, psuState.Interruptions)).ToList();
 
         // A fault stays what it was while the device is away: it has not been seen to clear.
         ushort active = _faultStatus;
@@ -1630,6 +1764,7 @@ public partial class App : System.Windows.Application, ISettingsHost
                 _alertMessage = message;
                 _window?.ShowAlert(message, _settings.FlashWidget);
                 foreach (var win in _cardWidgets.Values) win.ShowAlert(message, _settings.FlashWidget);
+                _msiPsuWindow?.ShowAlert(message, _settings.FlashWidget);
                 _alert.SetMessage(AlertTitle, message);
             }
         }
@@ -1652,8 +1787,11 @@ public partial class App : System.Windows.Application, ISettingsHost
     {
         _alerting = true;
         _alertMessage = message;
+        TopmostKeeper.AlertInFront = _settings.BringToFront; // before anything is shown: a held widget comes back for the alert
         _window?.HideAlert();
         _window?.ShowAlert(message, _settings.FlashWidget);
+        _msiPsuWindow?.HideAlert();
+        _msiPsuWindow?.ShowAlert(message, _settings.FlashWidget);
         foreach (var win in _cardWidgets.Values)
         {
             win.HideAlert();
@@ -1675,9 +1813,11 @@ public partial class App : System.Windows.Application, ISettingsHost
     {
         _alerting = false;
         _testing = false;
+        TopmostKeeper.AlertInFront = false;
         _testTimer?.Stop();
         _window?.HideAlert();
         foreach (var win in _cardWidgets.Values) win.HideAlert();
+        _msiPsuWindow?.HideAlert();
         _alert.Stop();
         RefreshMenu();
     }
@@ -1749,7 +1889,7 @@ public partial class App : System.Windows.Application, ISettingsHost
 
     private static string Names(ushort bits) => string.Join(", ", SensorSnapshot.Decode(bits).Select(SensorSnapshot.Describe));
 
-    // ===== In-game overlay (RivaTuner Statistics Server) =====
+    // ===== In-game overlay (RivaTuner Statistics Server, or AmpTray's own overlay window) =====
 
     /// <summary>At most this often is the overlay text written: twice a second, whatever the number of cards and their refresh rate.</summary>
     private static readonly TimeSpan OverlayInterval = TimeSpan.FromMilliseconds(500);
@@ -1757,20 +1897,43 @@ public partial class App : System.Windows.Application, ISettingsHost
     /// <summary>
     /// Starts or stops the overlay with its setting. On: a timer writes the text (only when it changed), also while the
     /// widget is hidden, and takes the slot again when RivaTuner is started later. Off: our text is taken away, once.
+    /// With AmpTray's own overlay window chosen, the text goes to the overlay program instead and RivaTuner gets none.
     /// </summary>
     private void ApplyOverlay()
     {
         bool on = _settings.OverlayEnabled && !_overlayClosed;
+        bool window = on && _settings.OverlayMode == Settings.OverlayModeWindow;
+        if (window)
+        {
+            EnsureOverlayTimer();
+            if (!_overlayOn) AppLog.Info("overlay", "on", "In-game overlay on");
+            // RivaTuner shows nothing of ours meanwhile: a slot we wrote is cleared, one a crashed run left as well.
+            if (!_overlayInWindow && (_overlayOn || !_overlayChecked)) _overlay.Release(quiet: !_overlayOn);
+            _overlayInWindow = true;
+            _overlayOn = true;
+            _overlayChecked = true;
+            _overlayTimer!.Start();
+            return;
+        }
+        if (_overlayInWindow)
+        {
+            // Switched off, or back to RivaTuner: the overlay program is told to leave.
+            _overlayInWindow = false;
+            _overlayWindow.Stop();
+            if (!on)
+            {
+                _overlayTimer?.Stop();
+                AppLog.Info("overlay", "off", "In-game overlay off");
+                _overlayOn = false;
+                return;
+            }
+        }
         if (on)
         {
-            if (_overlayTimer == null)
-            {
-                _overlayTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = OverlayInterval };
-                _overlayTimer.Tick += (_, _) => UpdateOverlay();
-            }
+            EnsureOverlayTimer();
             if (!_overlayOn) AppLog.Info("overlay", "on", "In-game overlay on");
             _overlayUsed = true;
-            _overlayTimer.Start(); // the first text goes out with the first tick
+            _overlayTimer!.Start(); // the first text goes out with the first tick
         }
         else if (_overlayOn || !_overlayChecked)
         {
@@ -1784,6 +1947,13 @@ public partial class App : System.Windows.Application, ISettingsHost
         _overlayChecked = true;
     }
 
+    private void EnsureOverlayTimer()
+    {
+        if (_overlayTimer != null) return;
+        _overlayTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = OverlayInterval };
+        _overlayTimer.Tick += (_, _) => UpdateOverlay();
+    }
+
     /// <summary>Takes our text out of the games for good (exit).</summary>
     private void CloseOverlay()
     {
@@ -1791,17 +1961,24 @@ public partial class App : System.Windows.Application, ISettingsHost
         try { _overlayTimer?.Stop(); } catch { /* from the exit thread: the timer belongs to the UI thread, which is gone */ }
         // Only a run that had the overlay on can have a slot: the start-up look cleared any older one.
         if (_overlayUsed) _overlay.Release();
+        // The overlay program leaves when told to; it would also notice by itself that AmpTray is gone.
+        _overlayWindow.Close();
     }
 
     private void UpdateOverlay()
     {
         if (!_overlayOn || _overlayClosed) return;
-        _overlay.TryWrite(OverlayContent());
+        if (_overlayInWindow)
+        {
+            _overlayWindow.Update(OverlayLines());
+            return;
+        }
+        _overlay.TryWrite(Overlay.OverlayText.Rtss(OverlayLines()));
         if (_overlayClosed) _overlay.Release(); // the process began to exit meanwhile
     }
 
     /// <summary>What the overlay shows now: the same readings, alert and countdown as the widgets.</summary>
-    private string OverlayContent()
+    private List<Overlay.OverlayLine> OverlayLines()
     {
         var s = _settings;
         var now = DateTime.Now;
@@ -1825,7 +2002,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         };
         var options = new Overlay.OverlayOptions(s.OverlayWires == Settings.OverlayWiresAll, s.OverlayTemp, s.OverlayGpuTemp);
         var next = _pending.OrderBy(p => p.Remaining).FirstOrDefault();
-        return Overlay.OverlayText.Build(cards, options, OverlayAlerts(), _countdown?.SecondsLeft, colors,
+        return Overlay.OverlayText.Lines(cards, options, OverlayAlerts(), _countdown?.SecondsLeft, colors,
             next == null ? null : (next.Remaining, next.Condition));
     }
 
@@ -1840,6 +2017,8 @@ public partial class App : System.Windows.Application, ISettingsHost
     }
 
     public Overlay.RtssState OverlayState => _overlay.Probe();
+
+    public (Platform.OverlayWindowState State, string Error) OverlayWindowState => (_overlayWindow.State, _overlayWindow.Error);
 
     // ===== Window placement =====
     private void PlaceWindow()
@@ -1914,6 +2093,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         _settings.Visible = visible;
         _settings.Save();
         ShowCardWidgets();
+        ShowMsiPsu(restore: visible);
         RefreshMenu();
     }
 
@@ -2110,7 +2290,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         // What acts on one widget's look only (layout, panels, on top) is offered where there is one widget to mean: opened
         // from a widget always (and it means that widget's card), from the tray while there is one card (with other cards,
         // each card's page in Settings has them too).
-        bool perWidget = s.ExtraCards.Count == 0 || _menuFromWidget;
+        bool perWidget = (s.ExtraCards.Count == 0 && _msiPsuWindow == null) || _menuFromWidget;
         IWidgetLook look = _menuCard == null ? s : LookOf(_menuCard);
         _expandedItem!.Visible = perWidget;
         _panelsMenu!.Visible = perWidget;
@@ -2130,6 +2310,7 @@ public partial class App : System.Windows.Application, ISettingsHost
         _updateItem!.Visible = _update != null;
         if (_update != null) _updateItem.Text = Loc.F("Update available: {0}", _update.Tag);
         RefreshCardItems();
+        RefreshPsuItems();
     }
 
     private DateTime _trayStamp = DateTime.MinValue;
@@ -2142,18 +2323,21 @@ public partial class App : System.Windows.Application, ISettingsHost
         if (!force && (DateTime.UtcNow - _trayStamp).TotalSeconds < 2) return;
         _trayStamp = DateTime.UtcNow;
 
+        // The first connected WireView drives the tray, even when assigned to another GPU
+        // or a hidden card. Card order is stable; disconnected watchers have no Last sample.
+        var meter = _last ?? _extras.Select(w => w.Last).FirstOrDefault(s => s != null);
         // The main card has no fault but another card's meter has: the fault line names that card.
         var faulty = _extras.FirstOrDefault(w => w.FaultStatus != 0);
         string? otherFault = faulty == null ? null : Loc.T("FAULT:") + " " + faulty.Label + ": " + Names(faulty.FaultStatus);
         string text;
-        if (_last == null)
+        if (meter == null)
         {
             text = "WireView: " + Loc.T("searching for device…");
             if (otherFault != null) text += "\n" + otherFault;
         }
         else
         {
-            var s = _last;
+            var s = meter;
             string temp = double.IsNaN(s.MaxTempC) ? "" : $" · {s.MaxTempC:0.0} °C";
             string faults = s.HasActiveFault ? Loc.T("FAULT:") + " " + Names(s.FaultStatus)
                 : otherFault ?? (s.HasLoggedFault ? Loc.T("Faults logged earlier") : Loc.T("No faults"));
@@ -2168,7 +2352,7 @@ public partial class App : System.Windows.Application, ISettingsHost
             _tray.Text = text;
         }
 
-        RenderTrayIcon(_last);
+        RenderTrayIcon(meter);
     }
 
     /// <summary>Tiny live bar chart of the six wires, tinted by overall status, in theme colours.</summary>

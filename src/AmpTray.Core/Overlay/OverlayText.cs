@@ -59,49 +59,78 @@ public sealed record OverlayCard
 }
 
 /// <summary>
-/// The text AmpTray shows inside games, in RivaTuner's markup: <c>&lt;C=RRGGBB&gt;…&lt;C&gt;</c> colours,
-/// <c>&lt;S=NN&gt;…&lt;S&gt;</c> sizes in percent, a line feed between lines. Units and labels are fixed (English and symbols):
-/// the overlay takes one byte per character.
+/// The text AmpTray shows inside games. <see cref="Lines"/> decides what is shown, as lines of coloured runs;
+/// <see cref="Build"/> writes those lines in RivaTuner's markup: <c>&lt;C=RRGGBB&gt;…&lt;C&gt;</c> colours,
+/// <c>&lt;S=NN&gt;…&lt;S&gt;</c> sizes in percent, a line feed between lines. AmpTray's own overlay window draws the
+/// same lines, so the two cannot differ. Units and labels are fixed (English and symbols): RivaTuner's overlay takes
+/// one byte per character.
 /// </summary>
 public static class OverlayText
 {
     public const string Name = "AmpTray";
     public const int MaxAlerts = 3;
     public const int CountdownSize = 150;
+    private const string Gap = "  ";
 
     /// <param name="cards">Card 1 first. With one card its label is not shown.</param>
     /// <param name="alerts">Titles of what is alerting now (faults, the user's own alerts).</param>
     /// <param name="countdownSeconds">Seconds left on the shutdown countdown; null when none runs.</param>
     /// <param name="pending">A shutdown rule that is timing, when no countdown runs yet: time left and what holds.</param>
     public static string Build(IReadOnlyList<OverlayCard> cards, OverlayOptions options, IReadOnlyList<string> alerts,
+        int? countdownSeconds, OverlayColors colors, (TimeSpan Remaining, string Condition)? pending = null) =>
+        Rtss(Lines(cards, options, alerts, countdownSeconds, colors, pending));
+
+    /// <summary>The lines in RivaTuner's markup.</summary>
+    public static string Rtss(IReadOnlyList<OverlayLine> lines)
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < lines.Count; i++)
+        {
+            if (i > 0) sb.Append('\n');
+            bool sized = lines[i].SizePercent != 100;
+            if (sized) sb.Append("<S=").Append(lines[i].SizePercent.ToString(CultureInfo.InvariantCulture)).Append('>');
+            foreach (var seg in lines[i].Segments)
+            {
+                if (seg.Colour.Length == 0) sb.Append(seg.Text);
+                else sb.Append("<C=").Append(seg.Colour).Append('>').Append(seg.Text).Append("<C>");
+            }
+            if (sized) sb.Append("<S>");
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>What the overlay shows, top line first. The parameters are those of <see cref="Build"/>.</summary>
+    public static List<OverlayLine> Lines(IReadOnlyList<OverlayCard> cards, OverlayOptions options, IReadOnlyList<string> alerts,
         int? countdownSeconds, OverlayColors colors, (TimeSpan Remaining, string Condition)? pending = null)
     {
-        var lines = new List<string>();
+        var lines = new List<OverlayLine>();
         if (countdownSeconds is int left)
-            lines.Add($"<S={CountdownSize}>" + Colour($"SHUTDOWN IN {Math.Max(0, left).ToString(CultureInfo.InvariantCulture)} s", colors.Critical) + "<S>");
+            lines.Add(new OverlayLine { SizePercent = CountdownSize }.Add($"SHUTDOWN IN {Math.Max(0, left).ToString(CultureInfo.InvariantCulture)} s", colors.Critical));
         else if (pending is { } p)
-            lines.Add(Colour($"SHUTDOWN IN {Clock(p.Remaining)}  {Plain(p.Condition)}", colors.Warning));
+            lines.Add(new OverlayLine().Add($"SHUTDOWN IN {Clock(p.Remaining)}  {Plain(p.Condition)}", colors.Warning));
 
         foreach (string title in alerts.Where(a => !string.IsNullOrWhiteSpace(a)).Take(MaxAlerts))
-            lines.Add(Colour("ALERT  " + Plain(title), colors.Critical));
+            lines.Add(new OverlayLine().Add("ALERT  " + Plain(title), colors.Critical));
 
         bool several = cards.Count > 1;
         foreach (var card in cards)
         {
             string head = several && card.Label.Trim().Length > 0 ? Plain(card.Label) : Name;
-            string? gpu = options.GpuTemp && card.GpuTempC is double g ? "GPU " + Value(g.ToString("0", CultureInfo.InvariantCulture) + " °C", card.GpuTempLevel, colors) : null;
+            bool gpu = options.GpuTemp && card.GpuTempC is not null;
+            // "GPU" in the overlay's own colour, then the temperature in its level's.
+            void Gpu(OverlayLine to) => to.Add(Gap).Add("GPU ").Add(card.GpuTempC!.Value.ToString("0", CultureInfo.InvariantCulture) + " °C", Level(card.GpuTempLevel, colors));
+            var line = new OverlayLine().Add(head, colors.Normal);
             if (!card.Connected)
             {
                 // A GPU-only card has only its GPU to show; without that it has no line.
-                if (!card.HasMeter && gpu == null) continue;
-                var parts = new List<string> { Colour(head, colors.Normal) };
-                if (card.HasMeter) parts.Add(Colour("WireView not connected", colors.Dim));
-                if (gpu != null) parts.Add(gpu);
-                lines.Add(string.Join("  ", parts));
+                if (!card.HasMeter && !gpu) continue;
+                if (card.HasMeter) line.Add(Gap).Add("WireView not connected", colors.Dim);
+                if (gpu) Gpu(line);
+                lines.Add(line);
                 continue;
             }
 
-            var line = new List<string> { Colour(head, colors.Normal), Colour(card.PowerW.ToString("0", CultureInfo.InvariantCulture) + " W", colors.Normal) };
+            line.Add(Gap).Add(card.PowerW.ToString("0", CultureInfo.InvariantCulture) + " W", colors.Normal);
             if (card.WireA.Count > 0)
             {
                 int top = 0;
@@ -110,26 +139,26 @@ public static class OverlayText
                 string level = Levels.WireLevel(card.WireA[top], card.WireLimitA);
                 // Which wire it is matters once it is too much (and is in the second line with all six shown).
                 string which = level != Levels.Ok && !options.AllWires ? " wire " + (top + 1).ToString(CultureInfo.InvariantCulture) : "";
-                line.Add(Value(Amps(card.WireA[top]) + " A" + which, level, colors));
+                line.Add(Gap).Add(Amps(card.WireA[top]) + " A" + which, Level(level, colors));
             }
             if (options.Temp && card.HottestC is double t)
-                line.Add(Value(t.ToString("0", CultureInfo.InvariantCulture) + " °C", Levels.TempLevel(t) ?? Levels.Ok, colors));
-            if (gpu != null) line.Add(gpu);
-            lines.Add(string.Join("  ", line));
+                line.Add(Gap).Add(t.ToString("0", CultureInfo.InvariantCulture) + " °C", Level(Levels.TempLevel(t) ?? Levels.Ok, colors));
+            if (gpu) Gpu(line);
+            lines.Add(line);
 
             if (options.AllWires && card.WireA.Count > 0)
             {
-                var wires = new StringBuilder();
+                var wires = new OverlayLine();
                 for (int i = 0; i < card.WireA.Count; i++)
                 {
-                    if (i > 0) wires.Append("  ");
-                    wires.Append(Colour((i + 1).ToString(CultureInfo.InvariantCulture), colors.Dim)).Append(' ')
-                        .Append(Value(Amps(card.WireA[i]), Levels.WireLevel(card.WireA[i], card.WireLimitA), colors));
+                    if (i > 0) wires.Add(Gap);
+                    wires.Add((i + 1).ToString(CultureInfo.InvariantCulture), colors.Dim).Add(" ")
+                        .Add(Amps(card.WireA[i]), Level(Levels.WireLevel(card.WireA[i], card.WireLimitA), colors));
                 }
-                lines.Add(wires.Append(Colour(" A", colors.Normal)).ToString());
+                lines.Add(wires.Add(" A", colors.Normal));
             }
         }
-        return string.Join("\n", lines);
+        return lines;
     }
 
     private static string Amps(double a) => a.ToString("0.0", CultureInfo.InvariantCulture);
@@ -143,10 +172,8 @@ public static class OverlayText
             : string.Create(CultureInfo.InvariantCulture, $"{s / 60}:{s % 60:00}");
     }
 
-    private static string Value(string text, string level, OverlayColors colors) =>
-        Colour(text, level == Levels.Crit ? colors.Critical : level == Levels.Warn ? colors.Warning : colors.Normal);
-
-    private static string Colour(string text, string rrggbb) => rrggbb.Length == 0 ? text : $"<C={rrggbb}>{text}<C>";
+    private static string Level(string level, OverlayColors colors) =>
+        level == Levels.Crit ? colors.Critical : level == Levels.Warn ? colors.Warning : colors.Normal;
 
     /// <summary>
     /// Text of the user's or a translation's as plain overlay text: one line, nothing RTSS could read as a tag, and the

@@ -268,6 +268,7 @@ public partial class App : Application
 
         AppTheme.Apply(AppTheme.Resolve(s));
         Loc.Apply(s.Language);
+        ApplyFps();
         _window.SetView(s.View, s.FullScreenMonitor);
         _window.SetTopmost(s.Topmost);
         // Card 1's "Show widget" switched, or the last other card gone: its widget follows, the others stay as they are.
@@ -476,6 +477,7 @@ public partial class App : Application
         if (port != null) AppLog.Info("device", "connected", "WireView connected on " + port + " (" + w.Label + ")", ("port", port), ("card", w.Card.Id));
         else AppLog.Warn("device", "disconnected", "WireView disconnected (" + w.Label + ")", ("card", w.Card.Id));
         if (port == null && _cardWidgets.TryGetValue(w, out var win)) win.ShowDisconnected(null);
+        UpdateTray(force: true);
     }
 
     private void OnExtra(CardWatch w, bool deviceFresh, bool gpuFresh)
@@ -561,6 +563,7 @@ public partial class App : Application
 
     private void ShutDown()
     {
+        StopFps();
         _showWatch?.Dispose();
         _hotkey?.Dispose();
         _wake?.Dispose();

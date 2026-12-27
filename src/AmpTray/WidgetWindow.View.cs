@@ -248,11 +248,25 @@ public partial class WidgetWindow
     /// <summary>The full-screen view, once its window really covers a screen (not while it waits in a window for its screen).</summary>
     private bool CoversScreen => _view == ViewModes.FullScreen && _host is { IsFullScreen: true };
 
-    /// <summary>The window the app's own dialogs belong to while the content is shown in it, so they open in front of it and stay there.</summary>
-    public Window? DialogOwner => InWindow && _host is { IsVisible: true } h ? h : null;
+    /// <summary>
+    /// The window the app's own dialogs belong to while the content is shown in it, so they open in front of it and stay there.
+    /// None while it is held back over a fullscreen game: what belongs to a window that is off screen is off screen too.
+    /// </summary>
+    public Window? DialogOwner => InWindow && _host is { IsVisible: true } h && !TopmostKeeper.IsHeld(h) ? h : null;
+
+    /// <summary>The window the dialogs would belong to is held back over a fullscreen game right now.</summary>
+    public bool DialogOwnerHeld => InWindow && _host is { IsVisible: true } h && TopmostKeeper.IsHeld(h);
 
     /// <summary>On screen: shown and, for the window, not minimized.</summary>
     public bool Shown => InWindow ? _host is { IsVisible: true } h && h.WindowState != WindowState.Minimized : IsVisible;
+    internal bool ViewVisible => InWindow ? _host?.IsVisible == true : IsVisible;
+
+    internal void CloseViews()
+    {
+        FlushWindowSave();
+        _host?.Close();
+        Close();
+    }
 
     private void InitView()
     {
@@ -384,7 +398,9 @@ public partial class WidgetWindow
     }
 
     // ===== Moving the content =====
-    private Panel[] Sections => new Panel[] { WiresSection, TempsSection, GpuSection, GraphSection, FaultsSection };
+    private Panel[] Sections => _psuSummary == null
+        ? new Panel[] { WiresSection, TempsSection, GpuSection, GraphSection, FaultsSection }
+        : new Panel[] { WiresSection, TempsSection, GpuSection, GraphSection, FaultsSection, _psuSummary, _psuFirst!, _psuSecond! };
 
     /// <summary>Where the widget is and whether it hangs on the right half of its screen (it then grows leftwards, see KeepRightEdgeAnchored).</summary>
     private void RememberWidgetPlace()
@@ -405,6 +421,7 @@ public partial class WidgetWindow
 
     private void MoveContentToWindow()
     {
+        ClearFloatingBounds();
         var host = _host ??= CreateHost();
         SetHalo(false, Colors.Black);
         Root.Children.Remove(Panel);
@@ -423,6 +440,46 @@ public partial class WidgetWindow
         foreach (var s in Sections) s.Children[0].Visibility = Visibility.Collapsed; // the layout draws its own lines between panels
         SetHover(false);
         StepShift();
+    }
+
+    private ScrollViewer? _floatingScroll;
+
+    /// <summary>Only cards that request it get a scrollable floating surface on small screens.</summary>
+    protected void SetFloatingBounds(double width, double height)
+    {
+        if (InWindow) return;
+        if (_floatingScroll == null)
+        {
+            var content = Panel.Child;
+            Panel.Child = null;
+            _floatingScroll = new ScrollViewer
+            {
+                Content = content,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Focusable = false,
+                Padding = new Thickness(0),
+            };
+            _floatingScroll.SetResourceReference(StyleProperty, "CardScrollViewer");
+            Panel.Child = _floatingScroll;
+        }
+        _floatingScroll.HorizontalScrollBarVisibility = Panel.Width > width
+            ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+        ((FrameworkElement)_floatingScroll.Content).MaxWidth =
+            Math.Max(1, Panel.Width - Panel.BorderThickness.Left - Panel.BorderThickness.Right);
+        Panel.MaxWidth = Math.Max(1, width);
+        Panel.MaxHeight = Math.Max(1, height);
+    }
+
+    private void ClearFloatingBounds()
+    {
+        if (_floatingScroll == null) return;
+        var content = (FrameworkElement)_floatingScroll.Content;
+        content.MaxWidth = double.PositiveInfinity;
+        _floatingScroll.Content = null;
+        Panel.Child = content;
+        _floatingScroll = null;
+        Panel.MaxWidth = Panel.MaxHeight = double.PositiveInfinity;
     }
 
     private void MoveContentToWidget()
@@ -465,7 +522,7 @@ public partial class WidgetWindow
 
     private PanelWindow CreateHost()
     {
-        var host = new PanelWindow { Topmost = _topmost };
+        var host = new PanelWindow { Topmost = _topmost, Title = Title };
         host.MouseEnter += (_, e) => { _hostPointer = e.GetPosition(host); HostPointerMoved(); };
         host.MouseMove += (_, e) =>
         {
@@ -497,13 +554,13 @@ public partial class WidgetWindow
         host.Closed += (_, _) =>
         {
             // Closed for good, by something other than the user: the content is let go, and a new window is made when it is next shown.
-            TopmostKeeper.Unregister(host);
             if (!ReferenceEquals(_host, host)) return;
             _hostSettle.Stop();
             host.Content = null;
             _host = null;
             _hostPlaced = false;
         };
+        TopmostKeeper.RegisterWidget(host);
         if (_topmost) TopmostKeeper.Register(host);
         return host;
     }

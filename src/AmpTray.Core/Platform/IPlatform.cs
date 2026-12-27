@@ -37,6 +37,9 @@ public interface IPlatform
     /// <summary>The per-process frame counter the background monitor runs, or one that never starts.</summary>
     IFpsSource CreateFpsSource();
 
+    /// <summary>Optional Windows PSU transport; construction performs no device I/O.</summary>
+    Psu.IMsiPsuAccess? CreateMsiPsuAccess() => null;
+
     /// <summary>Collects garbage and hands unused pages back to the OS. Never throws.</summary>
     void TrimMemory();
 }

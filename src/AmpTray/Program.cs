@@ -12,6 +12,9 @@ namespace AmpTray;
 ///   /service            started by the Service Control Manager; headless monitor from boot
 ///   /install-service    register and start the service (needs elevation; the installer and Settings call it)
 ///   /uninstall-service  stop and remove the service (needs elevation)
+///   /stop-service       stop the service and wait for it, keeping it registered (the installer, undoing an upgrade)
+///   /sign-overlay       sign the overlay program for this PC so it may show above games (needs elevation; the installer calls it)
+///   /unsign-overlay     remove the certificate that made (needs elevation; the installer calls it on removal)
 ///   /monitor:N          run the headless monitor in this process for N seconds (developer check)
 ///   /settings[:Page]    open Settings    /test-alert   fire the 5 s test alert
 /// </summary>
@@ -25,11 +28,17 @@ public static class Program
 
         if (Has(args, "/service"))
         {
+            // The installed service, and only it, hands its values to the widget through shared memory.
+            SharedPublication.PublishFromThisProcess = true;
+            _ = Logging.RetiredFiles.RemoveLater(ServiceSettings.Folder);
             ServiceBase.Run(new AmpTrayService());
             return 0;
         }
         if (Has(args, "/install-service")) return ServiceManager.Install();
         if (Has(args, "/uninstall-service")) return ServiceManager.Uninstall();
+        if (Has(args, "/stop-service")) return ServiceManager.Stop();
+        if (Has(args, "/sign-overlay")) return OverlaySigning.Sign();
+        if (Has(args, "/unsign-overlay")) return OverlaySigning.Unsign();
 
         var monitor = args.FirstOrDefault(a => a.StartsWith("/monitor", StringComparison.OrdinalIgnoreCase));
         if (monitor != null)
@@ -38,6 +47,7 @@ public static class Program
             return BackgroundMonitor.RunForSeconds(seconds);
         }
 
+        _ = Logging.RetiredFiles.RemoveLater(ServiceSettings.Folder); // without a service too (the portable copy)
         var app = new App();
         app.InitializeComponent();
         try

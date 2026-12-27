@@ -49,6 +49,8 @@ public interface ISettingsHost
     void ShowUpdate(UpdateInfo info);
     /// <summary>Whether RivaTuner Statistics Server is there for the in-game overlay, looked up now. Nothing is written for it.</summary>
     Overlay.RtssState OverlayState { get; }
+    /// <summary>What AmpTray's own overlay window is doing, and the error text when it failed for a reason of its own.</summary>
+    (Platform.OverlayWindowState State, string Error) OverlayWindowState { get; }
 }
 
 public partial class SettingsWindow : Window
@@ -89,6 +91,7 @@ public partial class SettingsWindow : Window
             ["Window"] = BuildWindowPage,
             ["Logs"] = BuildLogsPage,
             ["About"] = BuildAboutPage,
+            ["PSU"] = BuildMsiPsuPage,
         };
         _current = KeyFor(page) ?? _current; // the navigation is built with the first page (SyncNav)
 
@@ -427,6 +430,7 @@ public partial class SettingsWindow : Window
     {
         CommitPending();
         LeavePage();
+        ReadMsiPsus();
         ReadCards(meters: true);
         _current = name = ResolvePage(name);
         SyncNav();
@@ -451,8 +455,10 @@ public partial class SettingsWindow : Window
     {
         // Cards may have come or gone (another GPU found, a card added or removed): the pages follow.
         bool mode = _cardsMode;
+        bool hadMsiPsu = HasMsiPsu;
+        ReadMsiPsus();
         ReadCards(meters: false);
-        if (mode != _cardsMode || ResolvePage(_current) != _current)
+        if (mode != _cardsMode || hadMsiPsu != HasMsiPsu || ResolvePage(_current) != _current)
         {
             ShowPage(_current);
             return;
@@ -502,7 +508,7 @@ public partial class SettingsWindow : Window
     // ===== Cards mode: a page per card =====
     // With more than one GPU, or any card besides card 1, the navigation lists one page per card in place of
     // "Panels": what the card is (GPU, WireView) and how its widget looks. With one card the pages are as they always were.
-    // Card 1 is the settings' own GPU and meter (what the tray icon, the window and full screen follow); GPUs are kept by
+    // Card 1 is the settings' own GPU and meter; the tray can follow another card's meter. GPUs are kept by
     // UUID, meters by USB serial. A card always has a GPU or a meter, and no two cards have the same GPU or meter.
 
     /// <summary>Page keys of the cards: this prefix alone is card 1, with a card's id after it another card.</summary>
@@ -522,16 +528,20 @@ public partial class SettingsWindow : Window
         if (meters) _meters = Device.WireViewReader.Present().Where(m => m.Serial.Length > 0).ToList();
         // Not by the meters alone: they are listed by a USB ID other boards share, and Windows can remember one that is
         // gone. Two WireViews on one GPU get "Add card" on the Panels page instead (AddCardOffer).
-        _cardsMode = _gpus.Count >= 2 || _s.ExtraCards.Count > 0;
+        _cardsMode = _gpus.Count >= 2 || _s.ExtraCards.Count > 0 || (HasMsiPsu && _s.MsiPsu.CanMonitor);
     }
 
     private List<string> NavKeys()
     {
-        if (!_cardsMode) return PageKeys.ToList();
-        var keys = new List<string> { CardPrefix };
-        keys.AddRange(_s.ExtraCards.Select(c => CardPrefix + c.Id));
-        keys.Add(AddCardKey);
-        keys.AddRange(PageKeys.Skip(1));
+        var keys = PageKeys.ToList();
+        if (_cardsMode)
+        {
+            keys = new List<string> { CardPrefix };
+            keys.AddRange(_s.ExtraCards.Select(c => CardPrefix + c.Id));
+            if (HasMsiPsu && _s.MsiPsu.CanMonitor) keys.Add("PSU");
+            keys.Add(AddCardKey);
+            keys.AddRange(PageKeys.Skip(1));
+        }
         return keys;
     }
 
@@ -543,6 +553,7 @@ public partial class SettingsWindow : Window
     /// <summary>The page to show for a key: "Panels" is card 1's page in cards mode, a card that is gone is card 1, and a card's page is "Panels" with one card.</summary>
     private string ResolvePage(string name)
     {
+        if (name == "PSU" && (!HasMsiPsu || !_s.MsiPsu.CanMonitor)) name = "Window";
         if (IsCardKey(name)) return !_cardsMode ? PageKeys[0] : name == CardPrefix || CardOf(name) != null ? name : CardPrefix;
         if (!_pages.ContainsKey(name)) name = PageKeys[0];
         return _cardsMode && name == PageKeys[0] ? CardPrefix : name;
@@ -555,7 +566,8 @@ public partial class SettingsWindow : Window
     }
 
     private static string? KeyFor(string? page) =>
-        page != null && IsCardKey(page) ? page
+        string.Equals(page, "PSU", StringComparison.OrdinalIgnoreCase) ? "PSU"
+        : page != null && IsCardKey(page) ? page
         : PageKeys.FirstOrDefault(k => k.Replace(" ", "").Equals(page?.Replace(" ", ""), StringComparison.OrdinalIgnoreCase));
 
     private string NavTitle(string key) =>
@@ -632,7 +644,7 @@ public partial class SettingsWindow : Window
         var add = new Button { Content = "+ " + Loc.T("Add card"), Style = Res("PillButton"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 12, 0, 0), Padding = new Thickness(14, 6, 14, 7) };
         add.Click += (_, _) => AddCard();
         Page.Children.Add(add);
-        Note(Loc.T("A card is a GPU and the WireView on its power cable. Card 1 is the one the tray icon, the window and full screen follow; every card gets the same alerts, shutdown rules and logging."));
+        Note(Loc.T("A card is a GPU and the WireView on its power cable. The tray icon follows the first connected WireView; every card gets the same alerts, shutdown rules and logging."));
     }
 
     /// <summary>"Add card" in the navigation: the new card looks like card 1 does now, and its page opens.</summary>
@@ -654,7 +666,7 @@ public partial class SettingsWindow : Window
         var gpus = _gpus;
         var meters = _meters;
         bool first = card == null;
-        Header(NavTitle(_current), Loc.T("A card is a GPU and the WireView on its power cable. Card 1 is the one the tray icon, the window and full screen follow; every card gets the same alerts, shutdown rules and logging.")
+        Header(NavTitle(_current), Loc.T("A card is a GPU and the WireView on its power cable. The tray icon follows the first connected WireView; every card gets the same alerts, shutdown rules and logging.")
             + " " + Loc.T("A card without a WireView is watched for its GPU readings; one without a GPU for its WireView's."));
         var heading = (TextBlock)Page.Children[0];
 
@@ -1303,7 +1315,7 @@ public partial class SettingsWindow : Window
         Action gpuUpdate = GpuRow(body, null, rebuild, gpus);
         Action meterUpdate = MeterRows(body, null, rebuild, gpus, meters);
         Action showUpdate = () => { };
-        if (_s.ExtraCards.Count > 0)
+        if (_s.ExtraCards.Count > 0 || (HasMsiPsu && _s.MsiPsu.CanMonitor))
         {
             CardDivider(body);
             // Card 1's widget alone: the other cards' widgets stay. A view chosen under "Show as" switches it back on.
@@ -1315,7 +1327,7 @@ public partial class SettingsWindow : Window
             body.Children.Add(show);
             showUpdate = () =>
             {
-                bool only = !_s.ExtraCards.Any(c => c.Shows);
+                bool only = !_s.ExtraCards.Any(c => c.Shows) && !_s.PsuWidgetAvailable;
                 bool on = _s.MainWidgetShows;
                 if (show.IsChecked != on) show.IsChecked = on;
                 if (show.IsEnabled == only) show.IsEnabled = !only;
@@ -1446,6 +1458,7 @@ public partial class SettingsWindow : Window
         Note(Loc.T("Uses your current settings. Nothing is sent to the device."));
 
         BuildCustomAlerts();
+        BuildPsuRules(shutdown: false);
     }
 
     /// <summary>The user's own alerts: a card for each, added at the bottom and removed in place so the page stays where it is.</summary>
@@ -1472,8 +1485,10 @@ public partial class SettingsWindow : Window
         Note(Loc.T("Checked while the widget is running. A probe that is not plugged in never raises an alert."));
     }
 
-    private Border AlertCard(AlertRule rule, Panel list, Action refresh)
+    private Border AlertCard(AlertRule rule, Panel list, Action refresh,
+        List<AlertRule>? source = null, AlertReading[]? choices = null, double minimumSeconds = 0)
     {
+        source ??= _s.CustomAlerts;
         var title = new TextBlock { Text = rule.Describe(), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
         var details = new StackPanel { Opacity = rule.Enabled ? 1 : 0.45 };
         var body = new StackPanel();
@@ -1495,7 +1510,7 @@ public partial class SettingsWindow : Window
         var remove = new Button { Content = Loc.T("Remove"), Style = Res("PillButton"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(14, 6, 14, 7) };
         remove.Click += (_, _) =>
         {
-            _s.CustomAlerts.Remove(rule);
+            source.Remove(rule);
             list.Children.Remove(card);
             refresh();
             Changed();
@@ -1534,13 +1549,13 @@ public partial class SettingsWindow : Window
             limit.Children.Add(Sentence(above, below,
                 Number(rule.Value, reading.Min, reading.Max, v => { rule.Value = v; title.Text = rule.Describe(); }, reading.Format),
                 reading.Unit, Loc.T("for"),
-                Number(rule.Seconds, 0, AlertRule.MaxSeconds, v => rule.Seconds = v, "0.#"), "s"));
+                Number(rule.Seconds, minimumSeconds, AlertRule.MaxSeconds, v => rule.Seconds = v, "0.#"), "s"));
             if (reading.Gpu) RuleNote(limit, Loc.T("NVIDIA only."));
         }
 
         var readings = new WrapPanel { Margin = new Thickness(0, 6, 0, 4) };
         string group = Guid.NewGuid().ToString();
-        foreach (var reading in AlertReading.All)
+        foreach (var reading in choices ?? AlertReading.All)
         {
             var rb = new RadioButton { Content = reading.Label, GroupName = group, Style = Res("Segment"), IsChecked = rule.Reading == reading.Key };
             rb.Click += (_, _) =>
@@ -1660,6 +1675,8 @@ public partial class SettingsWindow : Window
             Minutes(() => c.GpuTempMinutes, v => c.GpuTempMinutes = v), Loc.T("min")));
         RuleNote(gpu, Loc.T("NVIDIA only. The driver throttles the GPU itself near 90 °C; this is a last resort above that."));
 
+        BuildPsuRules(shutdown: true);
+
         var test = new Button { Content = Loc.T("Dry run test"), Style = Res("PillButton"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 14, 0, 0), Padding = new Thickness(14, 6, 14, 7) };
         test.Click += (_, _) => _host.TestShutdown();
         Page.Children.Add(test);
@@ -1671,6 +1688,7 @@ public partial class SettingsWindow : Window
 
     private void BuildWindowPage()
     {
+        BuildMsiPsuEntry();
         Header(Loc.T("Show as"), null);
         Segmented(Loc.T("View"), new[] { (Loc.T("Floating widget"), Ui.ViewModes.Widget), (Loc.T("Window"), Ui.ViewModes.Window), (Loc.T("Full screen"), Ui.ViewModes.FullScreen) },
             () => _s.View, v => _host.SetView(v, _s.FullScreenMonitor));
@@ -1706,9 +1724,12 @@ public partial class SettingsWindow : Window
             Toggle(Loc.T("Lock (click-through)"), Loc.T("Clicks pass through the widget. Unlock from the tray menu."),
                 () => _s.ClickThrough, v => _s.ClickThrough = v);
         }
+        // Every widget, whichever card's: held back while a fullscreen program is in front (TopmostKeeper).
+        void HideInGames() => Toggle(Loc.T("Hide in fullscreen games"), Loc.T("For games that return to the desktop when the widget appears. The in-game overlay still shows."),
+            () => _s.HideInFullscreen, v => _s.HideInFullscreen = v);
         // With several cards, each card's page has its widget's choices (on top, opacity, text size, ...).
-        if (_cardsMode) HotkeyAndLock();
-        else WidgetRows(_s, first: true, afterTopmost: HotkeyAndLock);
+        if (_cardsMode) { HideInGames(); HotkeyAndLock(); }
+        else WidgetRows(_s, first: true, afterTopmost: () => { HideInGames(); HotkeyAndLock(); });
         Segmented(Loc.T("Refresh rate"), new[] { (Loc.F("{0} s", 0.5.ToString(CultureInfo.CurrentCulture)), 500), (Loc.F("{0} s", 1), 1000), (Loc.F("{0} s", 2), 2000) },
             () => _s.PollMs, v => _s.PollMs = v);
 
@@ -1778,7 +1799,8 @@ public partial class SettingsWindow : Window
 
     /// <summary>
     /// The in-game overlay through RivaTuner Statistics Server (Beta): what it is, whether RivaTuner is there (looked up
-    /// again every 2 s while the page is shown), the switch, and what to show while it is on.
+    /// again every 2 s while the page is shown), the switch, and what to show while it is on. While it is on it can be
+    /// drawn by AmpTray's own overlay window instead (experimental): then that window's status takes RivaTuner's place.
     /// </summary>
     private void OverlaySection()
     {
@@ -1796,9 +1818,28 @@ public partial class SettingsWindow : Window
         hint.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
         Page.Children.Add(hint);
 
+        // AmpTray's own overlay window: what it is doing, in the place and look of RivaTuner's line.
+        var windowStatus = new TextBlock { FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 2) };
+        bool InWindow() => _s.OverlayEnabled && _s.OverlayMode == Settings.OverlayModeWindow;
+
         bool installed = false;
         void Refresh()
         {
+            if (InWindow())
+            {
+                row.Visibility = hint.Visibility = Visibility.Collapsed;
+                var (window, error) = _host.OverlayWindowState;
+                windowStatus.Text = window switch
+                {
+                    Platform.OverlayWindowState.Shown => Loc.T("Shown above games"),
+                    Platform.OverlayWindowState.Waiting => Loc.T("Waiting for a fullscreen game"),
+                    Platform.OverlayWindowState.NotAvailable => Loc.T("Not available: install AmpTray with the installer and tick the overlay option"),
+                    Platform.OverlayWindowState.Failed => error,
+                    _ => "",
+                };
+                return;
+            }
+            row.Visibility = Visibility.Visible;
             var state = _host.OverlayState;
             // The registry is read only while RivaTuner is not running.
             installed = state == Overlay.RtssState.NotRunning && Platform.RtssInstall.Find() != null;
@@ -1825,15 +1866,22 @@ public partial class SettingsWindow : Window
         _leave.Add(timer.Stop);
         Refresh();
 
-        int from = Page.Children.Count, choices = 0;
+        int from = Page.Children.Count, choices = 0, windowFrom = 0, windowTo = 0;
         void ShowChoices()
         {
             // Everything after the switch: only while the overlay is on.
             for (int i = from + 1; i < from + 1 + choices; i++)
-                Page.Children[i].Visibility = _s.OverlayEnabled ? Visibility.Visible : Visibility.Collapsed;
+                Page.Children[i].Visibility = _s.OverlayEnabled && (i < windowFrom || i >= windowTo || InWindow()) ? Visibility.Visible : Visibility.Collapsed;
+            Refresh();
         }
         Toggle(Loc.T("Show in games"), Loc.T("Alerts and the shutdown countdown are always shown while this is on."),
             () => _s.OverlayEnabled, v => { _s.OverlayEnabled = v; ShowChoices(); });
+        Segmented(Loc.T("Draw with"), new[] { (Loc.T("RivaTuner"), Settings.OverlayModeRtss), (Loc.T("AmpTray window (experimental)"), Settings.OverlayModeWindow) },
+            () => _s.OverlayMode, v => { _s.OverlayMode = v; ShowChoices(); });
+        windowFrom = Page.Children.Count;
+        Page.Children.Add(windowStatus);
+        Note(Loc.T("Works in borderless and most fullscreen games. For true exclusive fullscreen use RivaTuner."));
+        windowTo = Page.Children.Count;
         Segmented(Loc.T("Wire current"), new[] { (Loc.T("Highest"), Settings.OverlayWiresMax), (Loc.T("All six"), Settings.OverlayWiresAll) },
             () => _s.OverlayWires, v => _s.OverlayWires = v);
         Toggle(Loc.T("Hottest WireView temperature"), null, () => _s.OverlayTemp, v => _s.OverlayTemp = v);
@@ -2203,7 +2251,7 @@ public partial class SettingsWindow : Window
         titleRow.Children.Add(new TextBlock { Text = "AmpTray", FontSize = 22, FontWeight = FontWeights.SemiBold, FontFamily = (FontFamily)FindResource("DisplayFont"), VerticalAlignment = VerticalAlignment.Center });
         var chip = new Border { CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 2, 8, 3), Margin = new Thickness(10, 3, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         chip.SetResourceReference(Border.BackgroundProperty, "OkBrush");
-        var chipText = new TextBlock { Text = Loc.F("Version {0}", UpdateChecker.Display(UpdateChecker.Current)), FontSize = 11, FontWeight = FontWeights.SemiBold };
+        var chipText = new TextBlock { Text = Loc.F("Version {0}", UpdateChecker.CurrentDisplay), FontSize = 11, FontWeight = FontWeights.SemiBold };
         chipText.SetResourceReference(TextBlock.ForegroundProperty, "PanelSolidBrush");
         chip.Child = chipText;
         titleRow.Children.Add(chip);

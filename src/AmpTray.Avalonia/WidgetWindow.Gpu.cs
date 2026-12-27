@@ -31,7 +31,16 @@ public partial class WidgetWindow
         public required TextBlock Value;
     }
 
-    /// <summary>Whether the GPU temperature strip at the top is shown (there is no FPS counter on Linux).</summary>
+    public void SetFpsEnabled(bool enabled) => FpsStrip.IsVisible = enabled;
+
+    public void ShowFps(double? fps, string description, string? application = null)
+    {
+        FpsValue.Text = fps is > 0 ? fps.Value.ToString("0") : "n/a";
+        FpsApplication.Text = application ?? Loc.T("Vulkan FPS");
+        ToolTip.SetTip(FpsStrip, description);
+    }
+
+    /// <summary>Whether the GPU temperature strip at the top is shown.</summary>
     public void SetTopBar(bool gpuTemp)
     {
         _showTemp = gpuTemp;

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using AmpTray.Device;
 using AmpTray.Gpu;
+using AmpTray.Psu;
 
 namespace AmpTray;
 
@@ -30,7 +31,35 @@ public sealed record AlertReading(string Key, string LabelKey, bool Translate, s
         new(GpuPower, "GPU power", true, "W", 0, 2000, 500, "0", true),
     };
 
-    public static AlertReading? Find(string? key) => All.FirstOrDefault(r => r.Key == key);
+    public static AlertReading? Find(string? key) => All.Concat(PsuReadings).FirstOrDefault(r => r.Key == key);
+
+    public const string PsuCurrent1 = "PsuCurrent1", PsuCurrent2 = "PsuCurrent2",
+        PsuDelta1 = "PsuDelta1", PsuDelta2 = "PsuDelta2", PsuTemp = "PsuTemp", PsuPower = "PsuPower",
+        Psu12V = "Psu12V", Psu5V = "Psu5V", Psu3V3 = "Psu3V3", PsuFan = "PsuFan";
+    public bool Psu => PsuReadings.Any(r => r.Key == Key);
+    // Offered only on the opted-in Windows PSU pages, never as WireView readings.
+    public static readonly AlertReading[] PsuReadings =
+    {
+        new(PsuCurrent1, "PSU connector 1 highest current", true, "A", 0, 30, 9.2, "0.0#", false),
+        new(PsuCurrent2, "PSU connector 2 highest current", true, "A", 0, 30, 9.2, "0.0#", false),
+        new(PsuDelta1, "PSU connector 1 current delta", true, "A", 0, 30, 2, "0.0#", false),
+        new(PsuDelta2, "PSU connector 2 current delta", true, "A", 0, 30, 2, "0.0#", false),
+        new(PsuTemp, "PSU internal temperature", true, "°C", 0, 150, 70, "0.#", false),
+        new(PsuPower, "PSU output power", true, "W", 0, 3000, 1300, "0", false),
+        new(Psu12V, "PSU +12 V rail", true, "V", 0, 16, 11.4, "0.00#", false),
+        new(Psu5V, "PSU +5 V rail", true, "V", 0, 8, 4.75, "0.00#", false),
+        new(Psu3V3, "PSU +3.3 V rail", true, "V", 0, 6, 3.135, "0.00#", false),
+        new(PsuFan, "PSU fan speed", true, "RPM", 0, 10000, 200, "0", false),
+    };
+
+    public double? PsuValue(MsiPsuSnapshot? s) => s == null ? null : Key switch
+    {
+        PsuCurrent1 => s.Connector1Amps.Max(), PsuCurrent2 => s.Connector2Amps.Max(),
+        PsuDelta1 => s.Connector1DeltaA, PsuDelta2 => s.Connector2DeltaA,
+        PsuTemp => s.TemperatureC, PsuPower => s.OutputPowerW,
+        Psu12V => s.Voltage12V, Psu5V => s.Voltage5V, Psu3V3 => s.Voltage3V3, PsuFan => s.FanRpm,
+        _ => null,
+    };
 
     /// <summary>The name shown to the user. Sensor names (IN, TS1) are the ones printed on the device and stay as they are.</summary>
     public string Label => Translate ? Loc.T(LabelKey) : LabelKey;
@@ -99,7 +128,7 @@ public sealed class AlertRule
         if (from == null || from.Unit != to.Unit)
         {
             Value = to.Default;
-            Below = key == AlertReading.WireVoltage;
+            Below = to.Unit == "V" || key == AlertReading.PsuFan;
         }
         else
         {
@@ -182,7 +211,7 @@ public sealed class AlertMonitor
     /// source produced a new reading for this call; a null source has no data right now.
     /// </summary>
     public IReadOnlyList<ActiveAlert> Evaluate(SensorSnapshot? s, GpuSnapshot? gpu, DateTime now, IReadOnlyList<AlertRule> rules,
-        bool deviceFresh, bool gpuFresh)
+        bool deviceFresh, bool gpuFresh, MsiPsuSnapshot? psu = null)
     {
         var raised = new List<ActiveAlert>();
         var seen = new HashSet<string>();
@@ -207,7 +236,7 @@ public sealed class AlertMonitor
             if (st.Since != null && now - st.LastFresh > MaxGap) Clear(st);
             if (fresh) st.LastFresh = now;
 
-            double? value = reading.Value(s, gpu, rule.Below);
+            double? value = reading.Psu ? reading.PsuValue(psu) : reading.Value(s, gpu, rule.Below);
             bool beyond = value is double v && (rule.Below ? v <= rule.Value : v >= rule.Value);
             if (beyond)
             {
