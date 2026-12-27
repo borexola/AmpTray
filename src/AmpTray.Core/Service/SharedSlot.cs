@@ -2,7 +2,6 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
-using AmpTray.Logging;
 
 namespace AmpTray.Service;
 
@@ -297,7 +296,7 @@ internal sealed class SharedPublication
     private SharedSection? _writer, _reader;
     private string? _writerName, _readerName;
     private long _createFailed; // when creating was last refused; 0: not refused
-    private int _lastRead = -1, _lastOpen = -1, _lastCreate = -1, _busyRun;
+    private int _lastOpen = -1, _busyRun;
 
     private SharedPublication(string name, int id)
     {
@@ -317,9 +316,8 @@ internal sealed class SharedPublication
             // The lock is held to the end: the block is not let go of under a write (Close, a changed name).
             lock (_gate) return Writer() is { } slot && slot.Write(payload);
         }
-        catch (Exception ex)
+        catch
         {
-            FreezeDiagnostics.Error(FreezeEvent.SharedCreate, ex);
             return false;
         }
     }
@@ -331,7 +329,7 @@ internal sealed class SharedPublication
         {
             lock (_gate) Writer()?.Clear();
         }
-        catch (Exception ex) { FreezeDiagnostics.Error(FreezeEvent.SharedCreate, ex); }
+        catch { }
     }
 
     /// <summary>Caller holds the lock.</summary>
@@ -345,10 +343,7 @@ internal sealed class SharedPublication
         if (name == null) return null;
         // A refusal (no right to create global objects, say) is not asked about on every value.
         if (_createFailed != 0 && System.Diagnostics.Stopwatch.GetElapsedTime(_createFailed) < CreateRetry) return null;
-        _writer = SharedSection.Create(name, out int error);
-        // Trace, on change only: a = which value (1 FPS, 2 PSU), b = 0 new, 183 taken over, else the Windows error.
-        if (error != _lastCreate) FreezeDiagnostics.Record(FreezeEvent.SharedCreate, _id, error);
-        _lastCreate = error;
+        _writer = SharedSection.Create(name, out _);
         if (_writer == null)
         {
             _createFailed = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -360,8 +355,7 @@ internal sealed class SharedPublication
     }
 
     /// <summary>
-    /// The widget: looks for the latest value. Never waits, and opens no file. The caller says what
-    /// became of a value with <see cref="Note"/> (0 used, 3 no use).
+    /// The widget: looks for the latest value. Never waits, and opens no file.
     /// </summary>
     public SharedRead TryRead(out byte[]? value)
     {
@@ -383,10 +377,9 @@ internal sealed class SharedPublication
                     if (name != null)
                     {
                         _reader = SharedSection.Open(name, out int error);
-                        // Trace, on change only: a = which value, b = 0 opened, 2 not there, else the Windows error.
+                        // Said once for each change, not on every read: 0 opened, 2 not there, else the Windows error.
                         if (error != _lastOpen)
                         {
-                            FreezeDiagnostics.Record(FreezeEvent.SharedOpen, _id, error);
                             if (error != 0 && error != SharedSection.NotFound) refused = error;
                         }
                         _lastOpen = error;
@@ -403,25 +396,13 @@ internal sealed class SharedPublication
                 }
             }
             if (refused != 0) OpenRefused?.Invoke(_id, refused);
-            if (result != SharedRead.Value) Note(result == SharedRead.NoBlock ? 1 : result == SharedRead.Busy ? 4 : 2);
             return result;
         }
-        catch (Exception ex)
+        catch
         {
-            FreezeDiagnostics.Error(FreezeEvent.SharedRead, ex);
             value = null;
             return SharedRead.NoBlock;
         }
-    }
-
-    /// <summary>
-    /// Trace, on change only: a = which value, b = 0 a value was read and used, 1 no block, 2 nothing
-    /// in it, 3 what was in it is no use (not a publication, or too old) and the file is read instead,
-    /// 4 the service was writing at that moment (what there was is kept; no file is read).
-    /// </summary>
-    public void Note(int outcome)
-    {
-        if (Interlocked.Exchange(ref _lastRead, outcome) != outcome) FreezeDiagnostics.Record(FreezeEvent.SharedRead, _id, outcome);
     }
 
     /// <summary>Tests: lets go of the blocks, as the end of the process does.</summary>
@@ -443,7 +424,7 @@ internal sealed class SharedPublication
                 _readerName = null;
                 _busyRun = 0;
             }
-            _lastRead = _lastOpen = _lastCreate = -1;
+            _lastOpen = -1;
         }
     }
 }

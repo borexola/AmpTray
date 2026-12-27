@@ -34,7 +34,7 @@
   "Uses the sound, flash, notification and Acknowledge controls above. Alarms run while the app is open.": "Bruger lyd, blink, meddelelser og kvittering ovenfor. Alarmer kører, mens appen er åben.",
   "Current delta is highest minus lowest of all six pins, separately for each connector. Limits are your choices, not manufacturer safety ratings.": "Strømforskellen er højeste minus laveste strøm på alle seks ben, særskilt for hvert stik. Grænserne er dine valg, ikke producentens sikkerhedsværdier.",
   "Missing or stale PSU readings stop rule timing. Check monitoring status; unavailable telemetry is not protection.": "Manglende eller forældede PSU-målinger stopper regeltimere. Kontroller overvågningsstatus; utilgængelig telemetri giver ingen beskyttelse.",
-  "Waiting for background PSU monitoring. Install the matching beta service and check Settings → Logs.": "Venter på PSU-overvågning i baggrunden. Installer den tilsvarende betatjeneste, og se Indstillinger → Logfiler.",
+  "Waiting for background PSU monitoring. Install the matching service and check Settings → Logs.": "Venter på PSU-overvågning i baggrunden. Installer den tilsvarende tjeneste, og se Indstillinger → Logfiler.",
   "PSU readings are unavailable or stale.": "PSU-målinger er utilgængelige eller forældede.",
   "With a monitor selected, the counter follows the app with the largest window on that screen, whatever is in the foreground.": "Med en valgt skærm følger tælleren programmet med det største vindue på den skærm, uanset hvad der er i forgrunden.",
   "Foreground app": "Program i forgrunden",

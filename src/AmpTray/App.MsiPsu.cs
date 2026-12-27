@@ -4,7 +4,6 @@ using System.Linq;
 using AmpTray.Platform;
 using AmpTray.Psu;
 using AmpTray.Service;
-using AmpTray.Logging;
 using System.Windows.Threading;
 
 namespace AmpTray;
@@ -44,7 +43,6 @@ public partial class App : IMsiPsuSettingsHost
     private void RefreshPsuMonitoring(bool tick = false)
     {
         if (!_psuCanRun) return;
-        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.UiPsu);
         // The widget opens the PSU only on the system's word, newer than its wish to, that no service
         // is there; until then, and whenever that is not known, the device is the service's.
         _psuFromService = PsuServiceRunning?.Invoke() ?? _psuOwner.ServiceReads(_settings.MsiPsu.DeviceId ?? "");
@@ -66,7 +64,6 @@ public partial class App : IMsiPsuSettingsHost
 
     private void UpdatePsuProtection()
     {
-        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.ServicePsu, _psuFromService ? 1 : 0);
         _msiPsuWindow?.Update(MsiPsuState);
         _psuProtection.MaxGap = TimeSpan.FromSeconds(Math.Max(10, _settings.PollMs * 4 / 1000.0));
         UpdateAlerts(false, false);

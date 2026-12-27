@@ -3,7 +3,6 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using AmpTray.Service;
-using AmpTray.Logging;
 
 namespace AmpTray.Psu;
 
@@ -28,7 +27,6 @@ public sealed class MsiPsuServiceFeed
 
     public static void Publish(MsiPsuState state, ServiceSettings config)
     {
-        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.FeedPublish, state.Sample == null ? 0 : 1);
         try
         {
             var feed = new MsiPsuServiceFeed
@@ -45,9 +43,8 @@ public sealed class MsiPsuServiceFeed
             File.WriteAllBytes(tmp, json);
             PublishedFile.Replace(tmp, FilePath);
         }
-        catch (Exception ex)
+        catch
         {
-            FreezeDiagnostics.Error(FreezeEvent.FeedPublish, ex);
             /* The widget displays unavailable; a file error must not stop background protection. */
         }
     }
@@ -80,11 +77,9 @@ public sealed class MsiPsuServiceFeed
                     if (read == null || !read.Current(DateTime.Now))
                     {
                         System.Threading.Volatile.Write(ref _lastShared, null); // not to come back when the service is next caught writing
-                        SharedPublication.Psu.Note(3); // the service stopped, or is an older one that writes the file
                         return false;
                     }
                     System.Threading.Volatile.Write(ref _lastShared, read);
-                    SharedPublication.Psu.Note(0);
                     feed = read;
                     return true;
                 case SharedRead.Busy:
@@ -98,9 +93,8 @@ public sealed class MsiPsuServiceFeed
                     return false;
             }
         }
-        catch (Exception ex)
+        catch
         {
-            FreezeDiagnostics.Error(FreezeEvent.SharedRead, ex);
             return false;
         }
     }
@@ -114,22 +108,16 @@ public sealed class MsiPsuServiceFeed
     public static MsiPsuServiceFeed? Load()
     {
         if (FromMemory(out MsiPsuServiceFeed? shared)) return shared;
-        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.FeedRead);
         try
         {
             // Shared for deleting too: with that, the service can still replace the file while this
             // handle is open (PublishedFile.Replace). A reader that shared for reading only cost the
             // service that publication ("access denied" in a user's trace).
-            FileStream file;
-            using (FreezeDiagnostics.Measure(FreezeEvent.FeedOpen))
-                file = PublishedFile.OpenRead(FilePath);
-            using (file)
-            using (FreezeDiagnostics.Measure(FreezeEvent.FeedParse))
-                return file.Length > MaxFileBytes ? null : JsonSerializer.Deserialize<MsiPsuServiceFeed>(file);
+            using FileStream file = PublishedFile.OpenRead(FilePath);
+            return file.Length > MaxFileBytes ? null : JsonSerializer.Deserialize<MsiPsuServiceFeed>(file);
         }
-        catch (Exception ex)
+        catch
         {
-            FreezeDiagnostics.Error(FreezeEvent.FeedRead, ex);
             return null;
         }
     }
@@ -145,36 +133,27 @@ public sealed class MsiPsuServiceFeed
     /// </summary>
     public static MsiPsuState Evaluate(MsiPsuServiceFeed? feed, MsiPsuSettings settings, ShutdownSettings shutdown, int pollMs, DateTime now)
     {
-        const string waiting = "Waiting for background PSU monitoring. Install the matching beta service and check Settings → Logs.";
+        const string waiting = "Waiting for background PSU monitoring. Install the matching service and check Settings → Logs.";
         if (!settings.CanMonitor) return new(false, null, "");
         try
         {
             if (feed == null || feed.Configuration != ConfigurationKey(settings, shutdown, pollMs)
                 || now < feed.Published || now - feed.Published > MaxAge)
             {
-                FreezeDiagnostics.Record(FreezeEvent.FeedResult, 1); // missing/mismatched/expired publication
-                return new(true, null, waiting);
+                return new(true, null, waiting); // missing, for other settings, or too old
             }
-            if (feed.Values == null)
-            {
-                FreezeDiagnostics.Record(FreezeEvent.FeedResult, 2); // worker has no sample
-                return new(true, null, feed.Status);
-            }
+            if (feed.Values == null) return new(true, null, feed.Status); // the service has no reading
             double[] values = feed.Values;
             if (values.Length != 22 || values.Where((v, i) => !double.IsFinite(v) || v < 0 || v > MsiPsuProtocol.Maximum(i)).Any()
                 || (values[19] == 0 && values[20] == 0 && values[21] == 0) || feed.SampleTime > feed.Published
                 || now < feed.SampleTime || now - feed.SampleTime > TimeSpan.FromSeconds(Math.Max(10, pollMs * 4 / 1000.0)))
             {
-                FreezeDiagnostics.Record(FreezeEvent.FeedResult, 3); // sample invalid/stale
                 return new(true, null, "PSU readings are unavailable or stale.");
             }
-            FreezeDiagnostics.Record(FreezeEvent.FeedResult, 0, (long)(now - feed.SampleTime).TotalMilliseconds,
-                (long)(now - feed.Published).TotalMilliseconds);
             return new(true, new MsiPsuSnapshot(feed.SampleTime, values), "", feed.Interruptions);
         }
-        catch (Exception ex)
+        catch
         {
-            FreezeDiagnostics.Error(FreezeEvent.FeedRead, ex);
             return new(true, null, waiting);
         }
     }

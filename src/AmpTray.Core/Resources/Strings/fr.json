@@ -34,7 +34,7 @@
   "Uses the sound, flash, notification and Acknowledge controls above. Alarms run while the app is open.": "Utilise les commandes de son, de clignotement, de notification et d'acquittement ci-dessus. Les alarmes fonctionnent tant que l'application est ouverte.",
   "Current delta is highest minus lowest of all six pins, separately for each connector. Limits are your choices, not manufacturer safety ratings.": "L'écart est le courant maximal moins le minimal des six broches, pour chaque connecteur. Ces limites sont vos choix, pas des valeurs de sécurité du fabricant.",
   "Missing or stale PSU readings stop rule timing. Check monitoring status; unavailable telemetry is not protection.": "Des mesures absentes ou périmées arrêtent les temporisations. Vérifiez l'état de la surveillance ; une télémétrie indisponible ne protège pas.",
-  "Waiting for background PSU monitoring. Install the matching beta service and check Settings → Logs.": "En attente de la surveillance de l'alimentation en arrière-plan. Installez le service bêta correspondant et consultez Paramètres → Journaux.",
+  "Waiting for background PSU monitoring. Install the matching service and check Settings → Logs.": "En attente de la surveillance de l'alimentation en arrière-plan. Installez le service correspondant et consultez Paramètres → Journaux.",
   "PSU readings are unavailable or stale.": "Les mesures de l'alimentation sont indisponibles ou périmées.",
   "With a monitor selected, the counter follows the app with the largest window on that screen, whatever is in the foreground.": "Avec un écran sélectionné, le compteur suit l'application ayant la plus grande fenêtre sur cet écran, quel que soit le premier plan.",
   "Foreground app": "Application au premier plan",

@@ -232,21 +232,15 @@ internal static class Native
     /// </summary>
     public static void TrimMemory()
     {
-        using var diagnostic = Logging.FreezeDiagnostics.Measure(Logging.FreezeEvent.Trim);
         try
         {
-            using (Logging.FreezeDiagnostics.Measure(Logging.FreezeEvent.CollectFirst))
-                GC.Collect();
-            using (Logging.FreezeDiagnostics.Measure(Logging.FreezeEvent.Finalizers))
-                GC.WaitForPendingFinalizers();
-            using (Logging.FreezeDiagnostics.Measure(Logging.FreezeEvent.CollectSecond))
-                GC.Collect();
-            using (Logging.FreezeDiagnostics.Measure(Logging.FreezeEvent.WorkingSet))
-                SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
         }
-        catch (Exception ex)
+        catch
         {
-            Logging.FreezeDiagnostics.Error(Logging.FreezeEvent.Trim, ex);
             // Purely cosmetic; never fail over it.
         }
     }

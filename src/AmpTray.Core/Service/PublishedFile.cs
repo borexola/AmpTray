@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using AmpTray.Logging;
 
 namespace AmpTray.Service;
 
@@ -31,17 +30,7 @@ internal static class PublishedFile
         }
         catch (Exception moved) when (OperatingSystem.IsWindows() && moved is UnauthorizedAccessException or IOException)
         {
-            // Trace: a = why the move failed, b = 0 when the replace worked, else why it failed too.
-            try
-            {
-                File.Replace(tmp, path, null);
-                FreezeDiagnostics.Record(FreezeEvent.PublishFallback, moved.HResult, 0);
-            }
-            catch (Exception replaced)
-            {
-                FreezeDiagnostics.Record(FreezeEvent.PublishFallback, moved.HResult, replaced.HResult);
-                throw;
-            }
+            File.Replace(tmp, path, null);
         }
     }
 }

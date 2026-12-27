@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
-using AmpTray.Logging;
 
 namespace AmpTray.Service;
 
@@ -28,7 +27,6 @@ public sealed class FpsSnapshot
 
     public void TrySave()
     {
-        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.FpsPublish, Processes.Count);
         try
         {
             byte[] json = JsonSerializer.SerializeToUtf8Bytes(this);
@@ -37,9 +35,8 @@ public sealed class FpsSnapshot
             File.WriteAllBytes(tmp, json);
             PublishedFile.Replace(tmp, FilePath);
         }
-        catch (Exception ex)
+        catch
         {
-            FreezeDiagnostics.Error(FreezeEvent.FpsPublish, ex);
             // Next tick writes again.
         }
     }
@@ -75,12 +72,9 @@ public sealed class FpsSnapshot
                     if (s == null || !s.Usable())
                     {
                         Volatile.Write(ref _lastShared, null); // not to come back when the service is next caught writing
-                        SharedPublication.Fps.Note(3); // the service stopped, or is an older one that writes the file
                         return false;
                     }
                     Volatile.Write(ref _lastShared, s);
-                    SharedPublication.Fps.Note(0);
-                    FreezeDiagnostics.Record(FreezeEvent.FpsResult, 5, (long)(DateTime.Now - s.Timestamp).TotalMilliseconds, s.Processes.Count);
                     snapshot = s;
                     return true;
                 case SharedRead.Busy:
@@ -94,9 +88,8 @@ public sealed class FpsSnapshot
                     return false;
             }
         }
-        catch (Exception ex)
+        catch
         {
-            FreezeDiagnostics.Error(FreezeEvent.SharedRead, ex);
             return false;
         }
     }
@@ -111,49 +104,31 @@ public sealed class FpsSnapshot
     /// </summary>
     public static FpsSnapshot? TryRead()
     {
-        // FpsResult a: 0 read from the file, 1 no file, 2 stale, 3 still unreadable after the retries,
-        // 4 not a snapshot, 5 read from shared memory.
         if (FromMemory(out FpsSnapshot? shared)) return shared;
-        using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.FpsRead);
         for (int attempt = 0; attempt < 3; attempt++)
         {
             try
             {
-                FileStream fs;
-                using (FreezeDiagnostics.Measure(FreezeEvent.FpsOpen, attempt))
-                    fs = PublishedFile.OpenRead(FilePath);
                 FpsSnapshot? s;
-                using (fs)
-                using (FreezeDiagnostics.Measure(FreezeEvent.FpsParse, attempt))
+                using (FileStream fs = PublishedFile.OpenRead(FilePath))
                     s = fs.Length > MaxFileBytes ? null : JsonSerializer.Deserialize<FpsSnapshot>(fs);
-                if (s == null)
-                {
-                    FreezeDiagnostics.Record(FreezeEvent.FpsResult, 4);
-                    return null;
-                }
-                long age = (long)(DateTime.Now - s.Timestamp).TotalMilliseconds;
-                FreezeDiagnostics.Record(FreezeEvent.FpsResult, s.IsStale ? 2 : 0, age, s.Processes.Count);
-                return s.IsStale ? null : s;
+                // A file that parses but lists no processes at all ("Processes": null) is not a snapshot.
+                return s?.Processes == null || s.IsStale ? null : s;
             }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
             {
                 // No service, or it has published nothing yet. Not worth a retry.
-                FreezeDiagnostics.Record(FreezeEvent.FpsResult, 1);
                 return null;
             }
-            catch (IOException ex)
+            catch (IOException)
             {
-                FreezeDiagnostics.Error(FreezeEvent.FpsRead, ex);
                 System.Threading.Thread.Sleep(15);
             }
-            catch (Exception ex)
+            catch
             {
-                FreezeDiagnostics.Error(FreezeEvent.FpsRead, ex);
-                FreezeDiagnostics.Record(FreezeEvent.FpsResult, 4);
                 return null;
             }
         }
-        FreezeDiagnostics.Record(FreezeEvent.FpsResult, 3);
         return null;
     }
 }

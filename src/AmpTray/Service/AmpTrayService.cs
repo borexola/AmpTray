@@ -26,7 +26,6 @@ public sealed class AmpTrayService : ServiceBase
 
     protected override void OnStart(string[] args)
     {
-        using var diagnostic = Logging.FreezeDiagnostics.Measure(Logging.FreezeEvent.ServiceStart);
         try
         {
             _monitor = new BackgroundMonitor();
@@ -34,7 +33,6 @@ public sealed class AmpTrayService : ServiceBase
         }
         catch (Exception ex)
         {
-            Logging.FreezeDiagnostics.Fatal(ex);
             ServiceSettings.Log("Service failed to start: " + ex);
             ExitCode = 1;
             throw;
@@ -47,7 +45,6 @@ public sealed class AmpTrayService : ServiceBase
 
     private void StopMonitor()
     {
-        using var diagnostic = Logging.FreezeDiagnostics.Measure(Logging.FreezeEvent.ServiceStop);
         _monitor?.Dispose();
         _monitor = null;
     }

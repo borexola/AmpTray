@@ -57,7 +57,6 @@ public static class ServiceManager
     /// </summary>
     internal static bool? QueryRunning(string name)
     {
-        using var diagnostic = Logging.FreezeDiagnostics.Measure(Logging.FreezeEvent.ServiceQuery);
         try
         {
             using var sc = new ServiceController(name);
@@ -72,9 +71,8 @@ public static class ServiceManager
         {
             return false;
         }
-        catch (Exception ex)
+        catch
         {
-            Logging.FreezeDiagnostics.Error(Logging.FreezeEvent.ServiceQuery, ex);
             return null;
         }
     }

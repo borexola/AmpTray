@@ -1,7 +1,6 @@
 using System;
 using System.Diagnostics;
 using System.Threading;
-using AmpTray.Logging;
 
 namespace AmpTray.Service;
 
@@ -68,14 +67,12 @@ public static class ServiceStandDown
 
         private bool InTime => Stopwatch.GetElapsedTime(began) < Window;
 
-        // Trace, CancelFlag: a = 1 written, 0 not (no service folder, or the write failed).
         public void Flag()
         {
             bool written = false, again;
             try
             {
-                using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.CancelFlag);
-                written = requestCancel();
+                written = requestCancel(); // false: no service folder, or the write failed
             }
             finally
             {
@@ -86,49 +83,23 @@ public static class ServiceStandDown
                 }
                 _flagged.Set();
             }
-            FreezeDiagnostics.Record(FreezeEvent.CancelFlag, written ? 1 : 0);
             if (!again) return;
             // The abort went ahead without the flag; the service may have scheduled a shutdown since.
             // The service is asked about again: it may have been removed since, and then whatever is
             // scheduled now is not ours.
-            if (!InTime)
-            {
-                FreezeDiagnostics.Record(FreezeEvent.CancelAbort, 3, 2);
-                return;
-            }
-            bool present = serviceInstalled();
-            if (!present || !InTime)
-            {
-                FreezeDiagnostics.Record(FreezeEvent.CancelAbort, present ? 3 : 0, 2);
-                return;
-            }
+            if (!InTime) return;
+            if (!serviceInstalled() || !InTime) return; // an answer that came too late is not acted on
             abort();
-            FreezeDiagnostics.Record(FreezeEvent.CancelAbort, 2);
         }
 
-        // Trace, CancelAbort: a = 0 no service, 1 abort attempted (not: succeeded), 2 attempted again
-        // after a late flag, 3 the answer came too late to act on; b = 1 attempted before the flag was
-        // written, 2 decided at the second attempt.
         public void Abort()
         {
-            using var diagnostic = FreezeDiagnostics.Measure(FreezeEvent.CancelAbort);
             bool present = serviceInstalled(); // asked at once, beside the flag
             TimeSpan left = FlagWait - Stopwatch.GetElapsedTime(began);
             if (left > TimeSpan.Zero) _flagged.Wait(left);
-            if (!present)
-            {
-                FreezeDiagnostics.Record(FreezeEvent.CancelAbort, 0);
-                return;
-            }
-            if (!InTime)
-            {
-                FreezeDiagnostics.Record(FreezeEvent.CancelAbort, 3);
-                return;
-            }
-            bool early;
-            lock (_gate) early = _abortedBeforeFlag = !_flagDone;
+            if (!present || !InTime) return; // no service, or the answer came too late to act on
+            lock (_gate) _abortedBeforeFlag = !_flagDone;
             abort();
-            FreezeDiagnostics.Record(FreezeEvent.CancelAbort, 1, early ? 1 : 0);
         }
     }
 

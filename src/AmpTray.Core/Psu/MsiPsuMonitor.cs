@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using AmpTray.Logging;
 
 namespace AmpTray.Psu;
 
@@ -60,7 +59,6 @@ public sealed class MsiPsuMonitor : IDisposable
             _interval = Math.Clamp(intervalMs, 500, 5000);
             bool enabled = settings.CanMonitor;
             if (_state.Enabled == enabled && (!enabled || _device == settings.DeviceId)) return;
-            FreezeDiagnostics.Record(FreezeEvent.PsuConfigure, enabled ? 1 : 0, _interval);
             _cancel?.Cancel();
             _cancel = null; // the old worker owns disposal of its cancellation source
             long generation = ++_generation;
@@ -99,22 +97,16 @@ public sealed class MsiPsuMonitor : IDisposable
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    IMsiPsuConnection opened;
-                    using (FreezeDiagnostics.Measure(FreezeEvent.PsuOpen))
-                        opened = _access.Open(new(id, "MSI MPG Ai1300TS PCIE5"), token);
                     // Left by any failure below: a handle that failed an exchange is never used again.
-                    using var connection = opened;
+                    using var connection = _access.Open(new(id, "MSI MPG Ai1300TS PCIE5"), token);
                     while (true)
                     {
                         token.ThrowIfCancellationRequested();
-                        MsiPsuSnapshot? sample;
-                        using (FreezeDiagnostics.Measure(FreezeEvent.PsuRead))
-                            sample = connection.Read(token);
+                        MsiPsuSnapshot? sample = connection.Read(token);
                         token.ThrowIfCancellationRequested();
                         if (sample == null)
                             throw new InvalidOperationException("The PSU did not return a valid telemetry reply.");
                         Publish(generation, sample, "");
-                        FreezeDiagnostics.Record(FreezeEvent.PsuSample);
                         failures = 0;
                         int interval;
                         lock (_gate) interval = _interval;
@@ -123,17 +115,15 @@ public sealed class MsiPsuMonitor : IDisposable
                 }
                 // Switched off meanwhile: whatever the device call failed with, this is the end, not a failure to retry.
                 catch (Exception) when (token.IsCancellationRequested) { throw new OperationCanceledException(token); }
-                catch (NotSupportedException ex)
+                catch (NotSupportedException)
                 {
                     // Not the supported model, or not its report layout: asking again changes nothing,
                     // and a device that is something else is not to be opened over and over.
-                    FreezeDiagnostics.Error(FreezeEvent.PsuStopped, ex);
                     Publish(generation, null, StoppedStatus);
                     return;
                 }
-                catch (Exception ex)
+                catch
                 {
-                    FreezeDiagnostics.Error(FreezeEvent.PsuStopped, ex);
                     // Never expose device paths/serials or retain a stale healthy-looking reading after failure.
                     Publish(generation, null, RetryingStatus);
                 }
@@ -142,18 +132,16 @@ public sealed class MsiPsuMonitor : IDisposable
                 token.ThrowIfCancellationRequested();
                 failures++;
                 int wait = (int)Math.Clamp(RetryWait(failures).TotalMilliseconds, 1, 3_600_000);
-                FreezeDiagnostics.Record(FreezeEvent.PsuRetry, failures, wait);
                 if (token.WaitHandle.WaitOne(wait)) return;
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            FreezeDiagnostics.Record(FreezeEvent.PsuCancelled);
+            // Switched off: whoever did that has said what is shown now.
         }
-        catch (Exception ex)
+        catch
         {
             // Only the retry rule itself can land here. Say so instead of leaving "trying again" up.
-            FreezeDiagnostics.Error(FreezeEvent.PsuStopped, ex);
             Publish(generation, null, StoppedStatus);
         }
     }

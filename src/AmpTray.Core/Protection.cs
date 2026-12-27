@@ -5,7 +5,6 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using AmpTray.Device;
-using AmpTray.Logging;
 using AmpTray.Platform;
 using AmpTray.Service;
 
@@ -286,7 +285,7 @@ public static class PcShutdown
     public static void Log(string logFolder, string line)
     {
         string text = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {line}{Environment.NewLine}";
-        if (!LogWriter.Post(() => AppendLog(logFolder, text), LogWait)) FreezeDiagnostics.Record(FreezeEvent.ShutdownLogSlow);
+        LogWriter.Post(() => AppendLog(logFolder, text), LogWait);
     }
 
     /// <summary>Waits until every line handed to <see cref="Log"/> is written, at most <paramref name="timeout"/>.</summary>

@@ -156,6 +156,10 @@ public class FpsSnapshotTests : IDisposable
         Assert.Null(FpsSnapshot.TryRead());
         File.WriteAllText(FpsSnapshot.FilePath, "null");
         Assert.Null(FpsSnapshot.TryRead());
+        // Current, but with no list of processes at all: the widget would fail on it when showing it.
+        File.WriteAllText(FpsSnapshot.FilePath, fresh.Replace("\"Processes\":[", "\"Processes\":null,\"Was\":["));
+        Assert.Contains("\"Processes\":null", File.ReadAllText(FpsSnapshot.FilePath));
+        Assert.Null(FpsSnapshot.TryRead());
     }
 
     [Fact]

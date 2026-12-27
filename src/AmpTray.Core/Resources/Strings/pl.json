@@ -34,7 +34,7 @@
   "Uses the sound, flash, notification and Acknowledge controls above. Alarms run while the app is open.": "Używa ustawień dźwięku, migania, powiadomień i potwierdzania powyżej. Alarmy działają, gdy aplikacja jest otwarta.",
   "Current delta is highest minus lowest of all six pins, separately for each connector. Limits are your choices, not manufacturer safety ratings.": "Różnica to najwyższy minus najniższy prąd wszystkich sześciu styków, osobno dla każdego złącza. Limity wybierasz sam; nie są to wartości bezpieczeństwa producenta.",
   "Missing or stale PSU readings stop rule timing. Check monitoring status; unavailable telemetry is not protection.": "Brakujące lub nieaktualne odczyty zatrzymują odmierzanie czasu reguł. Sprawdź stan monitorowania; niedostępna telemetria nie zapewnia ochrony.",
-  "Waiting for background PSU monitoring. Install the matching beta service and check Settings → Logs.": "Oczekiwanie na monitorowanie zasilacza w tle. Zainstaluj zgodną usługę beta i sprawdź Ustawienia → Dzienniki.",
+  "Waiting for background PSU monitoring. Install the matching service and check Settings → Logs.": "Oczekiwanie na monitorowanie zasilacza w tle. Zainstaluj zgodną usługę i sprawdź Ustawienia → Dzienniki.",
   "PSU readings are unavailable or stale.": "Odczyty zasilacza są niedostępne lub nieaktualne.",
   "With a monitor selected, the counter follows the app with the largest window on that screen, whatever is in the foreground.": "Po wybraniu monitora licznik śledzi aplikację z największym oknem na tym ekranie, niezależnie od tego, co jest na pierwszym planie.",
   "Foreground app": "Aplikacja na pierwszym planie",

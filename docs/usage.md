@@ -32,7 +32,7 @@ The main floating widget starts compact. The PSU card remembers its expansion an
 - **WireView:** per-wire current and voltage, temperatures, faults and power graphs.
 - **NVIDIA GPU:** temperature, load, power, VRAM and expanded GPU details.
 - **Logging and protection:** CSV logging, custom alerts and optional automatic shutdown, which is **off by default**.
-- **Windows extras:** an FPS counter supplied by the background service, plus an optional in-game overlay requiring RivaTuner Statistics Server. Enable the overlay in **Settings → Window**.
+- **Windows extras:** an FPS counter supplied by the background service, plus an optional in-game overlay through RivaTuner Statistics Server or, experimentally, AmpTray's own overlay window (**Draw with: AmpTray window**; it needs the installer's overlay option, which adds a certificate trusted for AmpTray only on this PC). Enable the overlay in **Settings → Window**.
 
 Press **Acknowledge** to silence an alert. WireView fault clearing is off by default and requires explicit permission in Settings; otherwise device access is read-only.
 
@@ -41,41 +41,6 @@ English, French, Danish and Polish are available. **Settings → Logs** shows co
 The tray's six live bars and WireView tooltip readings follow the **first connected WireView in
 card order**, even when it belongs to another GPU or its card is hidden. If it disconnects,
 the tray falls back to the next connected WireView.
-
-### Temporary Windows freeze diagnostics
-
-This investigation build automatically writes two files in **`%ProgramData%\AmpTray`** while it
-runs: **`freeze-diagnostics-widget.txt`** (the Windows widget) and
-**`freeze-diagnostics-service.txt`** (its matching background service). Press **Win+R**, paste
-`%ProgramData%\AmpTray` and press Enter to open the folder. After reproducing the OCCT freeze, copy
-**both files** before doing further testing. No separate logging switch is needed. The single
-`freeze-diagnostics.txt` of earlier investigation builds is removed when this build starts.
-AmpTray and its background service keep these files open while they run: copy both (to the
-Desktop, say) and attach the copies rather than the originals.
-
-Each plain-text file is capped at **2,500,000 bytes**, so the two together never exceed
-**5,000,000 bytes (5 MB)**. Older entries are discarded to retain recent activity; there are no
-rotated backups. They persist across restarts. Background writing uses bounded queues, so slow
-storage does not block polling or the UI. An unavailable/full/locked destination can lose entries;
-recovery and dropped-record counts are recorded when writing resumes, together with which file
-operation was slow or failed. Abrupt termination can lose the last buffered entries.
-
-The trace contains UTC timestamps, app version, operation durations, UI heartbeat delays,
-PSU polling/transport and service-feed outcomes, the steps and outcomes of reading the FPS and
-PSU files (durations, ages and counts only), GPU polling outcomes, memory-cleanup stages,
-process resource counters, and fixed exception categories with numeric error codes.
-It contains **no usernames, computer names, file paths, device identifiers/serials, GPU names,
-other process names, command lines, settings dumps, sensor readings, raw device packets,
-exception messages or stack traces**. Nothing is uploaded automatically.
-Share these **two diagnostic `.txt` files**, rather than the existing general-purpose logs.
-
-For developers: `kind=begin/end/active` records identify operations by process-local `op`;
-`end` and `active` have elapsed milliseconds in `a`. An outstanding `UiProbe` has `b=0`
-and its wait in `a`; acknowledgement has `b=1`. A persistent `Finalizers` or `GpuRead`
-operation, for example, identifies which stage has not returned. `Heartbeat` contains managed
-heap bytes, pending thread-pool work and Gen-2 collection count; `Resources` contains cumulative
-process CPU milliseconds, working-set bytes and thread count. Error records use fixed `error`
-categories, `hresult`, `native` and bounded inner-exception `depth`, never arbitrary error text.
 
 ## Linux automatic FPS — experimental
 
@@ -95,7 +60,7 @@ The manifest is `amptray_fps.json` under `$XDG_CONFIG_HOME/vulkan/implicit_layer
 
 ## MSI PSU setup — experimental
 
-Windows beta builds support the **MSI MPG Ai1300TS PCIE5 over USB**. Monitoring is off by default.
+AmpTray for Windows supports the **MSI MPG Ai1300TS PCIE5 over USB**. Monitoring is off by default.
 
 1. Open **Settings → Window**. The option appears only when a compatible PSU is detected.
 2. Enable **read-only PSU monitoring** and accept the risk notice.
@@ -113,7 +78,7 @@ Each connector shows **ΔA**: the highest minus lowest current across its six pi
 - **Settings → Auto shutdown → PSU shutdown thresholds:** add independent rules, then use **Armed** and **Before shutting down** at the top of the page. Shutdown is off by default. Rules need at least 10 seconds and two fresh readings; use **Cancel** to suppress an active occurrence until it clears.
 - Readings include each connector's highest pin current and current delta, PSU internal temperature, output power, rail voltages and fan speed. Hiding a connector does not disable its rules.
 
-The updated **Windows background service** reads the PSU and keeps armed shutdown rules running after **Quit** and before sign-in. Install the matching beta MSI and enable background monitoring in **Settings → Window**. The app displays the service's readings; with no running service, it reads the PSU itself and must stay open for protection. Alarms require the app to remain open.
+The **Windows background service** reads the PSU and keeps armed shutdown rules running after **Quit** and before sign-in. Enable background monitoring in **Settings → Window**. The app displays the service's readings; with no running service, it reads the PSU itself and must stay open for protection. Alarms require the app to remain open.
 
 Existing PSU users must accept the updated notice once to allow background monitoring. Missing or stale readings stop rule timing and cancel a PSU countdown; unavailable telemetry is not protection. If the PSU reader loses contact with the device (no reply, unplugged, or in use by another program), AmpTray closes the connection and tries again by itself: after 2 seconds, then at growing intervals of up to a minute. A rule you cancelled stays cancelled through such a break, until its reading is seen back in range. Thresholds are user choices, not manufacturer safety ratings.
 

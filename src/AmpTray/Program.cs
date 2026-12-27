@@ -28,12 +28,9 @@ public static class Program
 
         if (Has(args, "/service"))
         {
-            using var diagnostics = Logging.FreezeDiagnostics.Start(
-                ServiceSettings.Folder, Logging.FreezeRole.Service, UpdateChecker.Current);
-            AppDomain.CurrentDomain.UnhandledException += (_, e) =>
-                Logging.FreezeDiagnostics.Fatal(e.ExceptionObject as Exception);
             // The installed service, and only it, hands its values to the widget through shared memory.
             SharedPublication.PublishFromThisProcess = true;
+            _ = Logging.RetiredFiles.RemoveLater(ServiceSettings.Folder);
             ServiceBase.Run(new AmpTrayService());
             return 0;
         }
@@ -50,11 +47,8 @@ public static class Program
             return BackgroundMonitor.RunForSeconds(seconds);
         }
 
-        using var trace = Logging.FreezeDiagnostics.Start(
-            ServiceSettings.Folder, Logging.FreezeRole.Widget, UpdateChecker.Current);
+        _ = Logging.RetiredFiles.RemoveLater(ServiceSettings.Folder); // without a service too (the portable copy)
         var app = new App();
-        Logging.FreezeDiagnostics.AttachUi(action => app.Dispatcher.BeginInvoke(action,
-            System.Windows.Threading.DispatcherPriority.Background));
         app.InitializeComponent();
         try
         {
@@ -62,7 +56,6 @@ public static class Program
         }
         catch (Exception ex)
         {
-            Logging.FreezeDiagnostics.Fatal(ex);
             // Nothing above this frame: log it, hand over to a fresh copy and get out of the way.
             Logging.CrashRecovery.Handle(ex, "run", app.ReleaseSingleInstance);
             return 1;
